@@ -371,4 +371,10 @@ class DictionaryPreferences(
     override fun wordAudioLocalUri() = preferenceStore.getString("pref_word_audio_local_uri", "")
 
     override fun wordAudioLocalEnabled() = preferenceStore.getBoolean("pref_word_audio_local_enabled", false)
+
+    /** Catalog version of the standalone offline audio database, if installed from setup.json. */
+    override fun wordAudioLocalVersion() = preferenceStore.getString("pref_word_audio_local_version", "")
+
+    /** Catalog SHA-256 of the standalone offline audio database, if installed from setup.json. */
+    override fun wordAudioLocalSha256() = preferenceStore.getString("pref_word_audio_local_sha256", "")
 }

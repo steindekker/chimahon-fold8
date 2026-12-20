@@ -2,7 +2,6 @@ package eu.kanade.domain.source.service
 
 import eu.kanade.domain.source.interactor.SetMigrateSorting
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SourceFilter
-import eu.kanade.tachiyomi.util.system.LocaleHelper
 import mihon.domain.migration.models.MigrationFlag
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -21,16 +20,16 @@ class SourcePreferences(
         LibraryDisplayMode.Serializer::deserialize,
     )
 
-    fun enabledLanguages() = preferenceStore.getStringSet("source_languages", LocaleHelper.getDefaultEnabledLanguages())
+    fun enabledLanguages() = preferenceStore.getStringSet("source_languages", setOf("ja"))
 
     fun enabledAnimeLanguages() = preferenceStore.getStringSet(
         "anime_source_languages",
-        LocaleHelper.getDefaultEnabledLanguages(),
+        setOf("ja"),
     )
 
     fun enabledNovelLanguages() = preferenceStore.getStringSet(
         "novel_source_languages",
-        LocaleHelper.getDefaultEnabledLanguages(),
+        setOf("ja"),
     )
 
     fun disabledSources() = preferenceStore.getStringSet("hidden_catalogues", emptySet())

@@ -26,7 +26,9 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleFontResolver
 import hoshi.card.setup.SetupAsset
 import hoshi.card.setup.SetupAudioServer
+import hoshi.card.setup.downloadSetupAudioToStaging
 import hoshi.card.setup.downloadVerified
+import hoshi.card.setup.replaceFileAtomically
 import mihon.domain.animeextensionrepo.interactor.CreateAnimeExtensionRepo
 import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.interactor.GetExtensionStores
@@ -755,14 +757,13 @@ internal object HoshiOmakaseSetup {
             val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
             val target = File(audioDir, "android.db")
             if (!target.isFile || target.length() != asset.size) {
+                val staging = File(audioDir, "android.db.download")
                 _audioStatusMessage.value = "Downloading offline word audio in background…"
                 updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Running("Downloading in background…", 0f))
-                downloadVerified(
-                    url = URL(baseUrl, asset.file),
-                    dest = target,
-                    version = asset.installVersion,
-                    size = asset.size,
-                    expectedSha = asset.sha256,
+                downloadSetupAudioToStaging(
+                    catalogUrl = cardData.catalogUrl,
+                    asset = asset,
+                    stagingFile = staging,
                     openConnection = cardData::openSetupConnection,
                     onProgress = { pct ->
                         _audioStatusMessage.value = "Downloading offline word audio in background ($pct%)…"
@@ -772,10 +773,14 @@ internal object HoshiOmakaseSetup {
                         )
                     },
                 )
+                replaceFileAtomically(staging, target)
             }
             prefs.wordAudioLocalPath().set(target.absolutePath)
+            prefs.wordAudioLocalVersion().set(asset.installVersion)
+            prefs.wordAudioLocalSha256().set(asset.sha256)
             prefs.wordAudioLocalEnabled().set(true)
             prefs.wordAudioEnabled().set(true)
+            runCatching { Injekt.get<chimahon.audio.WordAudioService>().reloadLocalDatabase() }
             _audioStatusMessage.value = null
             updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Done("Offline word audio installed"))
             Log.i(TAG, "Installed standalone offline word audio DB: ${target.absolutePath}")

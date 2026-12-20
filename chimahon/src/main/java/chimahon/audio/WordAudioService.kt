@@ -97,6 +97,21 @@ class WordAudioService(
     /** Whether Hoshi Reader currently exposes an accessible offline word-audio database. */
     fun hasSharedHoshiAudio(): Boolean = sharedClient.audioUri() != null
 
+    /** Metadata for Hoshi Reader's shared offline word-audio database, or null if unavailable. */
+    fun sharedHoshiAudioStatus(): chimahon.hoshi.SharedAssetStatus? =
+        sharedClient.queryStatus()?.asset(HoshiSharedData.AssetAudio)
+
+    /** Package name of the Hoshi Reader variant currently providing shared data, or null. */
+    fun sharedHoshiPackageName(): String? = sharedClient.queryStatus()
+        ?.authority
+        ?.removeSuffix(HoshiSharedData.AuthoritySuffix)
+        ?.takeIf { it.isNotBlank() }
+
+    /** Releases any cached local database handle so the next lookup opens the latest file/URI. */
+    fun reloadLocalDatabase() {
+        localDatabase.close()
+    }
+
     private fun isLocalAudioEffectivelyEnabled(): Boolean {
         val pref = preferences.wordAudioLocalEnabled()
         if (pref.isSet()) return pref.get()

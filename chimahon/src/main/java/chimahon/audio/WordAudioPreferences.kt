@@ -9,4 +9,6 @@ interface WordAudioPreferences {
     fun wordAudioLocalPath(): Preference<String>
     fun wordAudioLocalUri(): Preference<String>
     fun wordAudioLocalEnabled(): Preference<Boolean>
+    fun wordAudioLocalVersion(): Preference<String>
+    fun wordAudioLocalSha256(): Preference<String>
 }

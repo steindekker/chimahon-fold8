@@ -335,6 +335,14 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory<WordAudioPreferences> { get<DictionaryPreferences>() }
         addSingletonFactory { WordAudioService(app) }
         addSingletonFactory { chimahon.hoshi.HoshiCardData(app) }
+        addSingletonFactory {
+            chimahon.hoshi.HoshiLocalAudioUpdater.forApp(
+                context = app,
+                cardData = get(),
+                preferences = get(),
+                wordAudioService = get(),
+            )
+        }
 
         addSingletonFactory { LensClient() }
         addSingletonFactory { LocalOcrBridge(app) }

@@ -598,6 +598,8 @@ object SettingsDictionaryScreen : SearchableSettings {
                             val ok = db.updateUri(uri) && db.testConnection()
 
                             if (ok) {
+                                dictionaryPreferences.wordAudioLocalVersion().set("")
+                                dictionaryPreferences.wordAudioLocalSha256().set("")
                                 if (db.fallbackUsed) {
                                     dictionaryPreferences.wordAudioLocalPath().set(
                                         File(context.getExternalFilesDir(null), "word_audio.db").absolutePath,
@@ -613,6 +615,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                         context.toast("Local database loaded")
                                     }
                                 }
+                                runCatching { Injekt.get<chimahon.audio.WordAudioService>().reloadLocalDatabase() }
                             } else {
                                 context.contentResolver.releasePersistableUriPermission(uri, flags)
                                 withContext(Dispatchers.Main) {
@@ -3360,12 +3363,22 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localEnabled by prefs.wordAudioLocalEnabled().collectAsState()
         val localPath by prefs.wordAudioLocalPath().collectAsState()
         val localUri by prefs.wordAudioLocalUri().collectAsState()
+        val localVersion by prefs.wordAudioLocalVersion().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
-        val sharedAudioAvailable by produceState(initialValue = false) {
+        val wordAudioService = remember { Injekt.get<chimahon.audio.WordAudioService>() }
+        val audioUpdater = remember { Injekt.get<chimahon.hoshi.HoshiLocalAudioUpdater>() }
+        val audioUpdateState by audioUpdater.state.collectAsState()
+        var sharedRefreshTrigger by remember { mutableStateOf(0) }
+        val sharedAudioInfo by produceState<Pair<chimahon.hoshi.SharedAssetStatus?, String?>>(
+            initialValue = null to null,
+            key1 = sharedRefreshTrigger,
+        ) {
             value = withContext(Dispatchers.IO) {
-                Injekt.get<chimahon.audio.WordAudioService>().hasSharedHoshiAudio()
+                wordAudioService.sharedHoshiAudioStatus() to wordAudioService.sharedHoshiPackageName()
             }
         }
+        val sharedAudioAvailable = sharedAudioInfo.first != null
+        val sharedHoshiPackage = sharedAudioInfo.second
         val effectiveLocalEnabled = if (prefs.wordAudioLocalEnabled().isSet()) localEnabled else sharedAudioAvailable
 
         val sources = remember(rawSources) {
@@ -3405,12 +3418,22 @@ object SettingsDictionaryScreen : SearchableSettings {
                             }
                             if (effectiveLocalEnabled) {
                                 val usingSharedAudio = localUri.isBlank() && localPath.isBlank() && sharedAudioAvailable
+                                val isUpdatingAudio = audioUpdateState.isBusy
+                                val versionSuffix = localVersion.takeIf { it.isNotBlank() && it.length <= 24 }
+                                    ?.let { " ($it)" }
+                                    .orEmpty()
                                 val displayStr = if (localUri.isNotBlank()) {
                                     "URI: ${localUri.take(60)}${if (localUri.length > 60) "..." else ""}"
                                 } else if (localPath.isNotBlank()) {
-                                    "Path: $localPath"
+                                    "Path: $localPath$versionSuffix"
                                 } else if (usingSharedAudio) {
-                                    "Shared from Hoshi Reader (no copy)"
+                                    val sharedSize = sharedAudioInfo.first?.sizeBytes?.takeIf { it > 0L }
+                                        ?.let { android.text.format.Formatter.formatFileSize(context, it) }
+                                    if (sharedSize != null) {
+                                        "Shared from Hoshi Reader ($sharedSize, no copy)"
+                                    } else {
+                                        "Shared from Hoshi Reader (no copy)"
+                                    }
                                 } else {
                                     "No database selected"
                                 }
@@ -3422,6 +3445,126 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     else
                                         MaterialTheme.colorScheme.error,
                                 )
+
+                                if (usingSharedAudio) {
+                                    Text(
+                                        text = "Updates are managed in Hoshi Reader so the offline database isn't duplicated.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    ) {
+                                        if (sharedHoshiPackage != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val launchIntent = context.packageManager
+                                                        .getLaunchIntentForPackage(sharedHoshiPackage)
+                                                    if (launchIntent != null) {
+                                                        context.startActivity(launchIntent)
+                                                    } else {
+                                                        context.toast("Could not open Hoshi Reader")
+                                                    }
+                                                },
+                                            ) {
+                                                Text("Open Hoshi Reader")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    wordAudioService.reloadLocalDatabase()
+                                                }
+                                                sharedRefreshTrigger++
+                                            },
+                                        ) {
+                                            Text("Refresh")
+                                        }
+                                    }
+                                } else if (audioUpdater.isAvailable) {
+                                    val updateMessage = when (val st = audioUpdateState) {
+                                        chimahon.hoshi.HoshiAudioUpdateState.Idle -> null
+                                        chimahon.hoshi.HoshiAudioUpdateState.Checking -> "Checking for audio database update…"
+                                        chimahon.hoshi.HoshiAudioUpdateState.SharedFromHoshiReader ->
+                                            "Using shared audio database from Hoshi Reader."
+                                        chimahon.hoshi.HoshiAudioUpdateState.NotInCatalog ->
+                                            "No offline audio database listed in catalog."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.UpToDate ->
+                                            "Audio database is up to date."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.UpdateAvailable -> {
+                                            val sizeText = android.text.format.Formatter.formatFileSize(context, st.asset.size)
+                                            when {
+                                                st.isFirstInstall -> "Available from catalog ($sizeText)"
+                                                st.installedVersionUnknown ->
+                                                    "Update available ($sizeText). Current version is unknown."
+                                                else -> "Update available ($sizeText)"
+                                            }
+                                        }
+                                        is chimahon.hoshi.HoshiAudioUpdateState.Downloading -> if (st.installing) {
+                                            "Installing audio database…"
+                                        } else {
+                                            "Downloading audio database… ${st.percent}%"
+                                        }
+                                        chimahon.hoshi.HoshiAudioUpdateState.Updated -> "Audio database updated."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.Failed -> st.message
+                                    }
+                                    if (updateMessage != null) {
+                                        Text(
+                                            text = updateMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (audioUpdateState is chimahon.hoshi.HoshiAudioUpdateState.Failed)
+                                                MaterialTheme.colorScheme.error
+                                            else
+                                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                    val downloading = audioUpdateState as? chimahon.hoshi.HoshiAudioUpdateState.Downloading
+                                    if (downloading != null) {
+                                        if (downloading.installing) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            )
+                                        } else {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { (downloading.percent / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    ) {
+                                        when (val st = audioUpdateState) {
+                                            is chimahon.hoshi.HoshiAudioUpdateState.UpdateAvailable -> {
+                                                OutlinedButton(
+                                                    onClick = { audioUpdater.startInstallOrUpdate(st.asset) },
+                                                    enabled = !isImportingDb && !isUpdatingAudio,
+                                                ) {
+                                                    Text(if (st.isFirstInstall) "Download" else "Update")
+                                                }
+                                            }
+                                            else -> {
+                                                OutlinedButton(
+                                                    onClick = { audioUpdater.startCheckForUpdate() },
+                                                    enabled = !isImportingDb && !isUpdatingAudio,
+                                                ) {
+                                                    Text(
+                                                        if (localUri.isBlank() && localPath.isBlank()) {
+                                                            "Check catalog"
+                                                        } else {
+                                                            "Check for update"
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.padding(top = 8.dp)
@@ -3435,7 +3578,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                 Log.e(TAG, "pickDb launch error", e)
                                             }
                                         },
-                                        enabled = !isImportingDb
+                                        enabled = !isImportingDb && !isUpdatingAudio
                                     ) {
                                         if (isImportingDb) {
                                             androidx.compose.material3.CircularProgressIndicator(
@@ -3468,8 +3611,12 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                     } catch (_: Exception) { }
                                                     prefs.wordAudioLocalPath().set("")
                                                 }
+                                                prefs.wordAudioLocalVersion().set("")
+                                                prefs.wordAudioLocalSha256().set("")
+                                                wordAudioService.reloadLocalDatabase()
+                                                sharedRefreshTrigger++
                                             },
-                                            enabled = !isImportingDb
+                                            enabled = !isImportingDb && !isUpdatingAudio
                                         ) {
                                             Text("Delete Database")
                                         }
