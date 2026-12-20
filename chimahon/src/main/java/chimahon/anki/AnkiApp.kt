@@ -13,8 +13,8 @@ data class AnkiApp(
 }
 
 val KNOWN_ANKI_APPS = listOf(
-    AnkiApp("com.ichi2.anki", "AnkiDroid"),
-    AnkiApp("io.github.pedrubik2000.kuma3", "kuma3"),
+    AnkiApp(AnkiAppSelection.DEFAULT_PACKAGE, "AnkiDroid"),
+    AnkiApp(AnkiAppSelection.KUMA3_PACKAGE, "kuma3"),
     AnkiApp(AnkiAppSelection.ANKI_CONNECT_PACKAGE, "AnkiConnect"),
 )
 
@@ -24,6 +24,7 @@ val KNOWN_ANKI_APPS = listOf(
  */
 object AnkiAppSelection {
     const val DEFAULT_PACKAGE = "com.ichi2.anki"
+    const val KUMA3_PACKAGE = "io.github.pedrubik2000.kuma3"
     const val ANKI_CONNECT_PACKAGE = "ankiconnect"
     const val DEFAULT_ANKI_CONNECT_URL = ""
 
@@ -49,6 +50,28 @@ object AnkiAppSelection {
                 .resolveContentProvider("$packageName.flashcards", 0)
                 ?.packageName == packageName
         }.getOrDefault(false)
+    }
+
+    /**
+     * Detects the best installed AnkiDroid-compatible app on this device,
+     * preferring an explicitly configured non-default package, then kuma3,
+     * then official AnkiDroid. Returns null when AnkiConnect is selected or
+     * no local AnkiDroid-compatible app is installed.
+     */
+    fun detectInstalledApp(
+        context: Context,
+        preferredPackage: String = this.packageName,
+    ): AnkiApp? {
+        if (isAnkiConnectSelected(preferredPackage)) return null
+        val candidates = buildList {
+            if (preferredPackage.isNotBlank() && preferredPackage != DEFAULT_PACKAGE) {
+                add(preferredPackage)
+            }
+            add(KUMA3_PACKAGE)
+            add(DEFAULT_PACKAGE)
+        }.distinct()
+        val found = candidates.firstOrNull { isInstalled(context, it) } ?: return null
+        return app(found)
     }
 
     /**
