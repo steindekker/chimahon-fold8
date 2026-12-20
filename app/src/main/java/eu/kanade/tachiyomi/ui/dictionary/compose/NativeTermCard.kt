@@ -448,6 +448,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
+    onExplainTerm: ((Int) -> Unit)? = null,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     cardStates: MutableMap<Int, NativeCardUiState>? = null) {
@@ -594,6 +595,16 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                     onAnkiQuickAdd = onAnkiQuickAdd,
                     hideAdd = chromeStyle.ankiAddHidden, hideOpen = chromeStyle.ankiOpenHidden,
                     buttonSize = btnSize, iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
+            }
+            if (onExplainTerm != null) {
+                TermCardExplainAction(
+                    resultIndex = model.card.resultIndex,
+                    onExplainTerm = onExplainTerm,
+                    onBg = btnColor,
+                    buttonSize = btnSize,
+                    iconSize = iconSize,
+                    buttonColor = chromeStyle.actionBtnColor,
+                )
             }
             if (audioEnabled && !chromeStyle.audioBtnHidden) {
                 WordAudioButton(model.card.expression, model.card.reading, accent, btnColor, autoplay,

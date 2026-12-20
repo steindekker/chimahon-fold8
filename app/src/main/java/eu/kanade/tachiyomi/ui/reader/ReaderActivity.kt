@@ -255,6 +255,12 @@ class ReaderActivity : BaseActivity() {
     private val displayRefreshHost = DisplayRefreshHost()
 
     private val windowInsetsController by lazy { WindowInsetsControllerCompat(window, window.decorView) }
+    private var observedFreeformCaptionView: View? = null
+    private val freeformCaptionLayoutListener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        if (!shouldShowFreeformCaption() && view.visibility != View.GONE) {
+            view.visibility = View.GONE
+        }
+    }
 
     private var loadingIndicator: ReaderProgressIndicator? = null
 
@@ -808,6 +814,27 @@ class ReaderActivity : BaseActivity() {
         if (popupState != null || ocrPopupVisible) {
             val defaultProfile = chimahon.anki.AnkiProfile.EMPTY
             val defaultRepo = remember { dictionaryRepository }
+            LaunchedEffect(ocrPopupDesktopController) {
+                ocrPopupDesktopController.requestPageContext = {
+                    val viewer = viewModel.state.value.viewer
+                    val page = ((viewer as? PagerViewer)?.currentPage ?: (viewer as? WebtoonViewer)?.currentPage) as? ReaderPage
+                    if (page != null) {
+                        val blocks = buildList {
+                            addAll(viewModel.getOcrBlocks(page))
+                            if ((viewer as? PagerViewer)?.config?.doublePages == true) {
+                                val nextPage = page.chapter.pages?.getOrNull(page.index + 1)
+                                if (nextPage != null) addAll(viewModel.getOcrBlocks(nextPage))
+                            }
+                        }
+                        blocks
+                            .map { it.lines.joinToString("").trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                    } else {
+                        emptyList()
+                    }
+                }
+            }
 
             OcrLookupPopup(
                 visible = ocrPopupVisible,
@@ -1050,6 +1077,8 @@ class ReaderActivity : BaseActivity() {
      * Called when the activity is destroyed. Cleans up the viewer, configuration and any view.
      */
     override fun onDestroy() {
+        observedFreeformCaptionView?.removeOnLayoutChangeListener(freeformCaptionLayoutListener)
+        observedFreeformCaptionView = null
         super.onDestroy()
         viewModel.state.value.viewer?.destroy()
         MangaUpscaler.cancelAllPending(upscalerSessionId)
@@ -1950,6 +1979,41 @@ class ReaderActivity : BaseActivity() {
         } else if (readerPreferences.fullscreen().get()) {
             windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
         }
+        updateFreeformCaptionVisibility()
+        window.decorView.post { updateFreeformCaptionVisibility() }
+    }
+
+    private fun shouldShowFreeformCaption(): Boolean {
+        return viewModel.state.value.menuVisible || !readerPreferences.fullscreen().get()
+    }
+
+    private fun findFreeformCaptionView(): View? {
+        val decorView = window.decorView as? ViewGroup ?: return null
+        val decorCaptionView = (0 until decorView.childCount)
+            .map { decorView.getChildAt(it) }
+            .firstOrNull { it.javaClass.simpleName == "DecorCaptionView" } as? ViewGroup
+            ?: return null
+
+        val captionId = resources.getIdentifier("caption", "id", "android")
+        if (captionId != 0) {
+            decorCaptionView.findViewById<View>(captionId)?.let { return it }
+        }
+        return (0 until decorCaptionView.childCount)
+            .map { decorCaptionView.getChildAt(it) }
+            .firstOrNull { it.id != android.R.id.content && it.findViewById<View>(android.R.id.content) == null }
+    }
+
+    private fun updateFreeformCaptionVisibility() {
+        val captionView = findFreeformCaptionView() ?: return
+        if (observedFreeformCaptionView !== captionView) {
+            observedFreeformCaptionView?.removeOnLayoutChangeListener(freeformCaptionLayoutListener)
+            captionView.addOnLayoutChangeListener(freeformCaptionLayoutListener)
+            observedFreeformCaptionView = captionView
+        }
+        val targetVisibility = if (shouldShowFreeformCaption()) View.VISIBLE else View.GONE
+        if (captionView.visibility != targetVisibility) {
+            captionView.visibility = targetVisibility
+        }
     }
 
     /**
@@ -2424,6 +2488,7 @@ class ReaderActivity : BaseActivity() {
             ) { fullscreen, drawUnderCutout -> fullscreen to drawUnderCutout }
                 .onEach { (fullscreen, drawUnderCutout) ->
                     updateViewerInset(fullscreen, drawUnderCutout)
+                    updateFreeformCaptionVisibility()
                 }
                 .launchIn(lifecycleScope)
 

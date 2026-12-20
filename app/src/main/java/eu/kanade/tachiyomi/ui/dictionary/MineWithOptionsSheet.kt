@@ -17,21 +17,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
@@ -54,6 +62,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -62,7 +71,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import chimahon.anki.BingImageSearchSource
 import chimahon.anki.ExampleSentence
 import chimahon.anki.ExampleSentenceSource
@@ -215,6 +227,80 @@ internal fun MineWithOptionsSheet(
         )
     }
 
+    val isDesktopLayout = LocalConfiguration.current.screenWidthDp >= DESKTOP_MIN_WIDTH_DP
+
+    val confirmSelection: () -> Unit = {
+        onConfirm(options.getOrNull(selectedOption)?.picked(), imageChoice)
+    }
+
+    if (isDesktopLayout) {
+        val desktopContent: @Composable () -> Unit = {
+            DesktopMineWithOptionsContent(
+                term = term,
+                options = options,
+                selectedOption = selectedOption,
+                onSelectOption = { selectedOption = it },
+                state = state,
+                screenshotLoader = screenshotLoader,
+                coverLoader = coverLoader,
+                imageChoice = imageChoice,
+                onSelectImage = { imageChoice = it },
+                onConfirm = confirmSelection,
+                onDismiss = onDismiss,
+            )
+        }
+        if (context.findActivity() != null) {
+            Dialog(
+                onDismissRequest = onDismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .widthIn(max = 1040.dp)
+                        .heightIn(max = 680.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 12.dp,
+                ) {
+                    desktopContent()
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .widthIn(max = 1040.dp)
+                        .heightIn(max = 680.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 12.dp,
+                ) {
+                    desktopContent()
+                }
+            }
+        }
+        return
+    }
+
     val sheetContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
@@ -364,11 +450,194 @@ internal fun MineWithOptionsSheet(
     }
 }
 
+private const val DESKTOP_MIN_WIDTH_DP = 840
 private const val IMAGE_GRID_COLUMNS = 3
-private const val IMAGE_GRID_MAX_TILES = IMAGE_GRID_COLUMNS * 4
+private const val DESKTOP_IMAGE_GRID_COLUMNS = 4
+private const val IMAGE_GRID_ROWS = 4
 private const val THUMB_PREFETCH_CONCURRENCY = 4
 private const val THUMB_CACHE_MAX_BYTES = 8 * 1024 * 1024
 private val IMAGE_GRID_SPACING = 8.dp
+
+@Composable
+private fun DesktopMineWithOptionsContent(
+    term: String,
+    options: List<MineOption>,
+    selectedOption: Int,
+    onSelectOption: (Int) -> Unit,
+    state: MineWithOptionsUiState,
+    screenshotLoader: (suspend () -> Bitmap?)?,
+    coverLoader: (suspend () -> ByteArray?)?,
+    imageChoice: MineImageChoice,
+    onSelectImage: (MineImageChoice) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .testTag("mine-with-options-sheet")
+            .fillMaxWidth(),
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(MR.strings.anki_add_to),
+                style = MaterialTheme.typography.titleLarge,
+            )
+            if (term.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = term,
+                        style = MaterialTheme.typography.titleMedium.copy(localeList = JapaneseLocale),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(MR.strings.action_cancel),
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+        // Side-by-side Sentence + Image panes
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+        ) {
+            // Left pane: Sentence picker
+            Column(
+                modifier = Modifier
+                    .weight(0.44f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(MR.strings.mine_with_options_sentence_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    options.forEachIndexed { index, option ->
+                        val isSelected = selectedOption == index
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                Color.Transparent
+                            },
+                        ) {
+                            SentenceOption(
+                                testTag = "mine-with-options-candidate-$index",
+                                selected = isSelected,
+                                onSelect = { onSelectOption(index) },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = option.display.annotated(),
+                                    style = MaterialTheme.typography.bodyMedium
+                                        .copy(localeList = JapaneseLocale),
+                                )
+                            }
+                        }
+                    }
+                    if (state.loading) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = stringResource(MR.strings.mine_with_options_loading),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            )
+
+            // Right pane: Image picker
+            Column(
+                modifier = Modifier
+                    .weight(0.56f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(MR.strings.mine_with_options_image_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                ImageStep(
+                    state = state,
+                    screenshotLoader = screenshotLoader,
+                    coverLoader = coverLoader,
+                    selected = imageChoice,
+                    onSelect = onSelectImage,
+                    columns = DESKTOP_IMAGE_GRID_COLUMNS,
+                    showSourceBadges = true,
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+        // Footer actions
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("mine-with-options-cancel"),
+            ) {
+                Text(stringResource(MR.strings.action_cancel))
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("mine-with-options-add"),
+            ) {
+                Text(stringResource(MR.strings.mine_with_options_add))
+            }
+        }
+    }
+}
 
 @Composable
 private fun ImageStep(
@@ -377,6 +646,8 @@ private fun ImageStep(
     coverLoader: (suspend () -> ByteArray?)?,
     selected: MineImageChoice,
     onSelect: (MineImageChoice) -> Unit,
+    columns: Int = IMAGE_GRID_COLUMNS,
+    showSourceBadges: Boolean = false,
 ) {
     ImageOptionRow(
         testTag = "mine-with-options-image-none",
@@ -388,7 +659,8 @@ private fun ImageStep(
     val coverDescription = stringResource(MR.strings.mine_with_options_image_cover)
     val screenshotDescription = stringResource(MR.strings.mine_with_options_image_screenshot)
     val leadingTiles = (if (screenshotLoader != null) 1 else 0) + (if (coverLoader != null) 1 else 0)
-    val webImages = state.imageCandidates.take((IMAGE_GRID_MAX_TILES - leadingTiles).coerceAtLeast(0))
+    val maxTiles = columns * IMAGE_GRID_ROWS
+    val webImages = state.imageCandidates.take((maxTiles - leadingTiles).coerceAtLeast(0))
 
     val tiles: List<@Composable () -> Unit> = buildList {
         if (screenshotLoader != null) {
@@ -401,6 +673,7 @@ private fun ImageStep(
                     contentDescription = screenshotDescription,
                     selected = selected == MineImageChoice.Screenshot,
                     onSelect = { onSelect(MineImageChoice.Screenshot) },
+                    badge = if (showSourceBadges) screenshotDescription else null,
                     modifier = Modifier.testTag("mine-with-options-image-screenshot"),
                 )
             }
@@ -419,6 +692,7 @@ private fun ImageStep(
                     contentDescription = coverDescription,
                     selected = selected == MineImageChoice.Cover,
                     onSelect = { onSelect(MineImageChoice.Cover) },
+                    badge = if (showSourceBadges) coverDescription else null,
                     modifier = Modifier.testTag("mine-with-options-image-cover"),
                 )
             }
@@ -438,12 +712,12 @@ private fun ImageStep(
     }
     if (tiles.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(IMAGE_GRID_SPACING)) {
-            tiles.chunked(IMAGE_GRID_COLUMNS).forEach { rowTiles ->
+            tiles.chunked(columns).forEach { rowTiles ->
                 Row(horizontalArrangement = Arrangement.spacedBy(IMAGE_GRID_SPACING)) {
                     rowTiles.forEach { tile ->
                         Box(modifier = Modifier.weight(1f)) { tile() }
                     }
-                    repeat(IMAGE_GRID_COLUMNS - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(columns - rowTiles.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -504,6 +778,7 @@ private fun Thumb(
     modifier: Modifier = Modifier,
     cached: ImageBitmap? = null,
     loading: Boolean = false,
+    badge: String? = null,
 ) {
     val thumb by produceState<ThumbState>(
         cached?.let { ThumbState.Loaded(it) } ?: ThumbState.Loading,
@@ -543,6 +818,20 @@ private fun Thumb(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
         }
+        if (!badge.isNullOrBlank()) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
     }
 }
 
@@ -580,10 +869,11 @@ private fun SentenceOption(
     testTag: String,
     selected: Boolean,
     onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .testTag(testTag)
             .fillMaxWidth()
             .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
