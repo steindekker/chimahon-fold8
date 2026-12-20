@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.hoshi
 import android.content.Context
 import android.util.Log
 import chimahon.HoshiDicts
+import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiBridgeFactory
 import chimahon.anki.AnkiCardBridge
 import chimahon.anki.HoshiPreset
@@ -14,7 +15,11 @@ import chimahon.dictionary.scanDictionaryNames
 import chimahon.hoshi.HoshiCardData
 import chimahon.hoshi.HoshiSharedDataClient
 import chimahon.novel.data.FontManager
+import chimahon.novel.plugin.NovelPluginManager
 import com.yubyf.truetypeparser.TTFFile
+import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.animeextension.AnimeExtensionManager
+import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.ProgressListener
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
@@ -22,6 +27,10 @@ import eu.kanade.tachiyomi.ui.player.utils.SubtitleFontResolver
 import hoshi.card.setup.SetupAsset
 import hoshi.card.setup.SetupAudioServer
 import hoshi.card.setup.downloadVerified
+import mihon.domain.animeextensionrepo.interactor.CreateAnimeExtensionRepo
+import mihon.domain.extension.interactor.AddExtensionStore
+import mihon.domain.extension.interactor.GetExtensionStores
+import mihon.domain.novelextensionrepo.interactor.CreateNovelExtensionRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +65,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal enum class OmakaseStep {
     CARD_DATA,
     DICTIONARIES,
+    EXTENSION_REPOS,
     ANKI,
     OFFLINE_AUDIO,
 }
@@ -71,6 +81,7 @@ internal sealed interface OmakaseStepState {
 internal data class OmakaseOptions(
     val includeCardData: Boolean = true,
     val includeDictionaries: Boolean = true,
+    val includeExtensionRepos: Boolean = true,
     val includeAnki: Boolean = true,
     val includeOfflineAudio: Boolean = true,
 )
@@ -81,12 +92,14 @@ internal object HoshiOmakaseSetup {
     private const val PREF_OMAKASE_BANNER_DISMISSED = "pref_hoshi_omakase_banner_dismissed"
     private const val PREF_ANKI_AUTO_CONFIGURED = "pref_hoshi_omakase_anki_done"
     private const val PREF_DICTS_AUTO_CONFIGURED = "pref_hoshi_omakase_dicts_done"
+    private const val PREF_REPOS_AUTO_CONFIGURED = "pref_hoshi_omakase_repos_done"
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val fontDownloadRunning = AtomicBoolean(false)
     private val cardDataBootstrapRunning = AtomicBoolean(false)
     private val dictsBootstrapRunning = AtomicBoolean(false)
+    private val reposBootstrapRunning = AtomicBoolean(false)
     private val audioDbBootstrapRunning = AtomicBoolean(false)
     private val ankiConfigRunning = AtomicBoolean(false)
 
@@ -153,6 +166,9 @@ internal object HoshiOmakaseSetup {
         if (options.includeDictionaries) {
             store.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false).set(false)
         }
+        if (options.includeExtensionRepos) {
+            store.getBoolean(PREF_REPOS_AUTO_CONFIGURED, false).set(false)
+        }
         _enabled.value = true
         _bannerDismissed.value = true
 
@@ -169,6 +185,10 @@ internal object HoshiOmakaseSetup {
                 updateStep(
                     OmakaseStep.DICTIONARIES,
                     if (options.includeDictionaries) OmakaseStepState.Running("Starting…") else OmakaseStepState.Skipped("Skipped"),
+                )
+                updateStep(
+                    OmakaseStep.EXTENSION_REPOS,
+                    if (options.includeExtensionRepos) OmakaseStepState.Running("Starting…") else OmakaseStepState.Skipped("Skipped"),
                 )
                 updateStep(
                     OmakaseStep.ANKI,
@@ -195,6 +215,9 @@ internal object HoshiOmakaseSetup {
                                 audioAsset = runCatching { cardData.fetchSetupManifest().audio }.getOrNull()
                             }
                         }
+                    }
+                    if (options.includeExtensionRepos) {
+                        launch { ensureCatalogExtensionRepos() }
                     }
                     if (options.includeAnki) {
                         launch { ensureHoshiAnkiConfig(appContext) }
@@ -227,6 +250,7 @@ internal object HoshiOmakaseSetup {
         if (!syncPrefs()) return
         scope.launch(Dispatchers.IO) { ensureHoshiCardData() }
         scope.launch(Dispatchers.IO) { ensureCatalogDictionaries(appContext) }
+        scope.launch(Dispatchers.IO) { ensureCatalogExtensionRepos() }
         scope.launch(Dispatchers.IO) { ensureHoshiAnkiConfig(appContext) }
     }
 
@@ -250,6 +274,7 @@ internal object HoshiOmakaseSetup {
             }
             if (omakaseEnabled) {
                 ensureCatalogDictionaries(appContext)
+                ensureCatalogExtensionRepos()
                 ensureHoshiAnkiConfig(appContext)
             }
             if (!FontManager.hasDefaultJpSubtitleFont(appContext)) {
@@ -428,6 +453,169 @@ internal object HoshiOmakaseSetup {
         } finally {
             dictsBootstrapRunning.set(false)
         }
+    }
+
+    /**
+     * One-time first-run bootstrap of the default manga, anime, and novel extension repositories
+     * listed in the setup catalog (`setup.json`), plus enabling Japanese (`ja`) sources. Never
+     * removes or overwrites existing user-configured repositories or languages.
+     */
+    private suspend fun ensureCatalogExtensionRepos() {
+        val preferenceStore = Injekt.get<PreferenceStore>()
+        val donePref = preferenceStore.getBoolean(PREF_REPOS_AUTO_CONFIGURED, false)
+        if (donePref.get()) return
+        val cardData = Injekt.get<HoshiCardData>()
+        if (!cardData.isAvailable) {
+            updateStep(OmakaseStep.EXTENSION_REPOS, OmakaseStepState.Skipped("No setup server configured"))
+            return
+        }
+        if (!reposBootstrapRunning.compareAndSet(false, true)) return
+        try {
+            if (donePref.get()) return
+            updateStep(OmakaseStep.EXTENSION_REPOS, OmakaseStepState.Running("Fetching repository list…"))
+            val repos = cardData.fetchSetupManifest().extensionRepos
+            if (repos.isEmpty) {
+                donePref.set(true)
+                updateStep(OmakaseStep.EXTENSION_REPOS, OmakaseStepState.Skipped("No extension repos in catalog"))
+                return
+            }
+
+            var allSucceeded = true
+            var mangaAdded = false
+            var animeAdded = false
+            var novelAdded = false
+            var doneCount = 0
+            val total = repos.totalCount.coerceAtLeast(1)
+
+            if (repos.manga.isNotEmpty()) {
+                val getStores = Injekt.get<GetExtensionStores>()
+                val addStore = Injekt.get<AddExtensionStore>()
+                val existingUrls = runCatching { getStores.get().map { it.indexUrl }.toSet() }.getOrDefault(emptySet())
+                for (repo in repos.manga) {
+                    val label = repo.name.ifBlank { "Manga repo" }
+                    updateStep(
+                        OmakaseStep.EXTENSION_REPOS,
+                        OmakaseStepState.Running("Adding $label…", doneCount.toFloat() / total),
+                    )
+                    if (repo.url !in existingUrls) {
+                        val result = addStore(repo.url)
+                        if (result.isSuccess) {
+                            mangaAdded = true
+                            Log.i(TAG, "Added catalog manga extension store: ${repo.url}")
+                        } else {
+                            allSucceeded = false
+                            Log.w(TAG, "Failed to add catalog manga extension store ${repo.url}", result.exceptionOrNull())
+                        }
+                    }
+                    doneCount++
+                }
+            }
+
+            if (repos.anime.isNotEmpty()) {
+                val createAnimeRepo = Injekt.get<CreateAnimeExtensionRepo>()
+                for (repo in repos.anime) {
+                    val label = repo.name.ifBlank { "Anime repo" }
+                    updateStep(
+                        OmakaseStep.EXTENSION_REPOS,
+                        OmakaseStepState.Running("Adding $label…", doneCount.toFloat() / total),
+                    )
+                    when (val result = createAnimeRepo.await(repo.url)) {
+                        CreateAnimeExtensionRepo.Result.Success -> {
+                            animeAdded = true
+                            Log.i(TAG, "Added catalog anime extension repo: ${repo.url}")
+                        }
+                        CreateAnimeExtensionRepo.Result.RepoAlreadyExists,
+                        is CreateAnimeExtensionRepo.Result.DuplicateFingerprint,
+                        -> {
+                            Log.i(TAG, "Catalog anime extension repo already present: ${repo.url}")
+                        }
+                        CreateAnimeExtensionRepo.Result.InvalidUrl,
+                        CreateAnimeExtensionRepo.Result.Error,
+                        -> {
+                            allSucceeded = false
+                            Log.w(TAG, "Failed to add catalog anime extension repo ${repo.url}: $result")
+                        }
+                    }
+                    doneCount++
+                }
+            }
+
+            if (repos.novel.isNotEmpty()) {
+                val createNovelRepo = Injekt.get<CreateNovelExtensionRepo>()
+                for (repo in repos.novel) {
+                    val label = repo.name.ifBlank { "Novel repo" }
+                    updateStep(
+                        OmakaseStep.EXTENSION_REPOS,
+                        OmakaseStepState.Running("Adding $label…", doneCount.toFloat() / total),
+                    )
+                    when (val result = createNovelRepo.await(repo.url, repo.name.ifBlank { null })) {
+                        CreateNovelExtensionRepo.Result.Success -> {
+                            novelAdded = true
+                            Log.i(TAG, "Added catalog novel extension repo: ${repo.url}")
+                        }
+                        CreateNovelExtensionRepo.Result.RepoAlreadyExists -> {
+                            Log.i(TAG, "Catalog novel extension repo already present: ${repo.url}")
+                        }
+                        CreateNovelExtensionRepo.Result.InvalidUrl,
+                        CreateNovelExtensionRepo.Result.Error,
+                        -> {
+                            allSucceeded = false
+                            Log.w(TAG, "Failed to add catalog novel extension repo ${repo.url}: $result")
+                        }
+                    }
+                    doneCount++
+                }
+            }
+
+            ensureJapaneseSourceLanguagesEnabled()
+
+            if (mangaAdded) {
+                runCatching { Injekt.get<ExtensionManager>().findAvailableExtensions() }
+                    .onFailure { Log.w(TAG, "Failed to refresh manga extensions after Omakase repo setup", it) }
+            }
+            if (animeAdded) {
+                runCatching { Injekt.get<AnimeExtensionManager>().findAvailableExtensions() }
+                    .onFailure { Log.w(TAG, "Failed to refresh anime extensions after Omakase repo setup", it) }
+            }
+            if (novelAdded) {
+                runCatching { Injekt.get<NovelPluginManager>().refresh() }
+                    .onFailure { Log.w(TAG, "Failed to refresh novel plugins after Omakase repo setup", it) }
+            }
+
+            if (allSucceeded) {
+                donePref.set(true)
+                updateStep(
+                    OmakaseStep.EXTENSION_REPOS,
+                    OmakaseStepState.Done("${repos.totalCount} extension repos configured (JP enabled)"),
+                )
+                Log.i(TAG, "Default catalog extension repos bootstrap complete (${repos.totalCount} items)")
+            } else {
+                updateStep(OmakaseStep.EXTENSION_REPOS, OmakaseStepState.Failed("Some extension repos failed to add"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto-setup of catalog extension repos failed (will retry on next foreground)", e)
+            updateStep(OmakaseStep.EXTENSION_REPOS, OmakaseStepState.Failed(e.message ?: "Setup failed"))
+        } finally {
+            reposBootstrapRunning.set(false)
+        }
+    }
+
+    private fun ensureJapaneseSourceLanguagesEnabled() {
+        runCatching {
+            val sourcePrefs = Injekt.get<SourcePreferences>()
+            listOf(
+                sourcePrefs.enabledLanguages(),
+                sourcePrefs.enabledAnimeLanguages(),
+                sourcePrefs.enabledNovelLanguages(),
+            ).forEach { pref ->
+                val current = pref.get()
+                if ("ja" !in current) {
+                    pref.set(current + "ja")
+                }
+            }
+        }.onFailure { Log.w(TAG, "Failed to enable Japanese source languages", it) }
     }
 
     private fun launchOfflineAudioBackground(context: Context, asset: SetupAsset) {
@@ -629,10 +817,18 @@ internal object HoshiOmakaseSetup {
         if (!ankiConfigRunning.compareAndSet(false, true)) return
         try {
             if (donePref.get()) return
+            val dictPrefs = Injekt.get<DictionaryPreferences>()
+            val detectedApp = AnkiAppSelection.detectInstalledApp(context)
+            if (detectedApp != null && detectedApp.packageName != AnkiAppSelection.packageName) {
+                dictPrefs.ankiAppPackage().set(detectedApp.packageName)
+                AnkiAppSelection.packageName = detectedApp.packageName
+                Log.i(TAG, "Auto-selected installed Anki app: ${detectedApp.label} (${detectedApp.packageName})")
+            }
             val bridge = AnkiBridgeFactory.create(context)
             if (!bridge.isAvailable() || !bridge.hasPermission()) {
-                updateStep(OmakaseStep.ANKI, OmakaseStepState.Skipped("Grant AnkiDroid permission to auto-configure"))
-                // Leave donePref false so we auto-configure as soon as AnkiDroid or AnkiConnect is ready.
+                val appLabel = detectedApp?.label ?: "Anki"
+                updateStep(OmakaseStep.ANKI, OmakaseStepState.Skipped("Grant $appLabel permission to auto-configure"))
+                // Leave donePref false so we auto-configure as soon as AnkiDroid/kuma3 or AnkiConnect is ready.
                 return
             }
             val modelName = bridge.ensureHoshiModelName()
@@ -641,7 +837,6 @@ internal object HoshiOmakaseSetup {
                 return
             }
 
-            val dictPrefs = Injekt.get<DictionaryPreferences>()
             val profileStore = dictPrefs.profileStore
             val current = profileStore.getActiveProfile()
             val isUnconfigured = !current.ankiEnabled && current.ankiDeck.isBlank()

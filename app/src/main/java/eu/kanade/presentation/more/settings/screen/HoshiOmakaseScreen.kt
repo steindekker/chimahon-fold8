@@ -55,13 +55,12 @@ import androidx.core.content.ContextCompat
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import chimahon.anki.AnkiAppSelection
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup
 import eu.kanade.tachiyomi.hoshi.OmakaseOptions
 import eu.kanade.tachiyomi.hoshi.OmakaseStep
 import eu.kanade.tachiyomi.hoshi.OmakaseStepState
-
-private const val ANKIDROID_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
 
 object HoshiOmakaseScreen : Screen {
 
@@ -76,6 +75,7 @@ object HoshiOmakaseScreen : Screen {
 
         var includeDictionaries by remember { mutableStateOf(true) }
         var includeCardData by remember { mutableStateOf(true) }
+        var includeExtensionRepos by remember { mutableStateOf(true) }
         var includeAnki by remember { mutableStateOf(true) }
         var includeOfflineAudio by remember { mutableStateOf(true) }
         var pendingRunAfterPermission by remember { mutableStateOf(false) }
@@ -90,6 +90,7 @@ object HoshiOmakaseScreen : Screen {
                     options = OmakaseOptions(
                         includeCardData = includeCardData,
                         includeDictionaries = includeDictionaries,
+                        includeExtensionRepos = includeExtensionRepos,
                         includeAnki = includeAnki,
                         includeOfflineAudio = includeOfflineAudio,
                     ),
@@ -99,11 +100,15 @@ object HoshiOmakaseScreen : Screen {
             }
         }
 
-        fun hasAnkiDroidPermission(): Boolean =
-            ContextCompat.checkSelfPermission(
+        val targetAnkiApp = remember(context) { AnkiAppSelection.detectInstalledApp(context) }
+
+        fun hasAnkiPermission(): Boolean {
+            val permission = targetAnkiApp?.readWritePermission ?: return true
+            return ContextCompat.checkSelfPermission(
                 context,
-                ANKIDROID_PERMISSION,
+                permission,
             ) == PackageManager.PERMISSION_GRANTED
+        }
 
         LaunchedEffect(Unit) {
             HoshiOmakaseSetup.isEnabled()
@@ -113,6 +118,7 @@ object HoshiOmakaseScreen : Screen {
         val mainStepsDone = !running && hasStarted && listOf(
             OmakaseStep.DICTIONARIES,
             OmakaseStep.CARD_DATA,
+            OmakaseStep.EXTENSION_REPOS,
             OmakaseStep.ANKI,
         ).all { stepStates[it] !is OmakaseStepState.Running }
 
@@ -148,19 +154,20 @@ object HoshiOmakaseScreen : Screen {
                         }
                         Button(
                             modifier = Modifier.weight(1f),
-                            enabled = !running && (includeDictionaries || includeCardData || includeAnki || includeOfflineAudio),
+                            enabled = !running && (includeDictionaries || includeCardData || includeExtensionRepos || includeAnki || includeOfflineAudio),
                             onClick = {
                                 if (mainStepsDone) {
                                     navigator.pop()
-                                } else if (includeAnki && !hasAnkiDroidPermission()) {
+                                } else if (includeAnki && targetAnkiApp != null && !hasAnkiPermission()) {
                                     pendingRunAfterPermission = true
-                                    ankiPermissionLauncher.launch(ANKIDROID_PERMISSION)
+                                    ankiPermissionLauncher.launch(targetAnkiApp.readWritePermission)
                                 } else {
                                     HoshiOmakaseSetup.enableAndRun(
                                         context = context,
                                         options = OmakaseOptions(
                                             includeCardData = includeCardData,
                                             includeDictionaries = includeDictionaries,
+                                            includeExtensionRepos = includeExtensionRepos,
                                             includeAnki = includeAnki,
                                             includeOfflineAudio = includeOfflineAudio,
                                         ),
@@ -241,16 +248,25 @@ object HoshiOmakaseScreen : Screen {
                 )
 
                 OmakaseStepRow(
+                    title = "Extension Repositories",
+                    description = "Adds Manga, Anime, and Novel extension repos and enables Japanese raw sources",
+                    checked = includeExtensionRepos,
+                    onCheckedChange = { includeExtensionRepos = it },
+                    showCheckbox = !hasStarted,
+                    state = stepStates[OmakaseStep.EXTENSION_REPOS] ?: OmakaseStepState.Idle,
+                )
+
+                OmakaseStepRow(
                     title = "Hoshi Anki Note Type",
                     description = "Creates the Hoshi note type and configures your mining profile without touching existing decks",
                     checked = includeAnki,
                     onCheckedChange = { includeAnki = it },
                     showCheckbox = !hasStarted,
                     state = stepStates[OmakaseStep.ANKI] ?: OmakaseStepState.Idle,
-                    onClick = if (hasStarted && stepStates[OmakaseStep.ANKI] is OmakaseStepState.Skipped) {
+                    onClick = if (hasStarted && stepStates[OmakaseStep.ANKI] is OmakaseStepState.Skipped && targetAnkiApp != null) {
                         {
                             pendingRunAfterPermission = false
-                            ankiPermissionLauncher.launch(ANKIDROID_PERMISSION)
+                            ankiPermissionLauncher.launch(targetAnkiApp.readWritePermission)
                         }
                     } else {
                         null
