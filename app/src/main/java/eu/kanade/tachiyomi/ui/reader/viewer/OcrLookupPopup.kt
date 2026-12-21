@@ -624,10 +624,12 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 return
             }
 
-            // Create frame and push immediately — popup shows NOW
+            // Create frame and push immediately — popup shows NOW.
+            // Frame query is the top match only (tab label), not the raw
+            // lookup string/sentence the user tapped (manga parity).
             val frame = LookupFrame(
                 id = UUID.randomUUID().toString(),
-                query = finalQuery,
+                query = orderedResults.firstOrNull()?.matched ?: finalQuery,
                 sentence = sentenceContext,
                 sentenceOffset = sentenceOffsetContext,
                 results = orderedResults,

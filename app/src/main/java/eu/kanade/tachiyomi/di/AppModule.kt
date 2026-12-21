@@ -69,6 +69,7 @@ import tachiyomi.data.Database
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.DatabaseHandler
 import tachiyomi.data.novel.NovelChapterRepositoryImpl
+import tachiyomi.data.novel.NovelHighlightRepositoryImpl
 import tachiyomi.data.novel.NovelHistoryRepositoryImpl
 import tachiyomi.data.novel.NovelRepositoryImpl
 import tachiyomi.data.DateColumnAdapter
@@ -299,6 +300,9 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { chimahon.novel.reader.NovelChapterLoader() }
         addSingletonFactory<NovelRepository> { NovelRepositoryImpl(get()) }
         addSingletonFactory<NovelChapterRepository> { NovelChapterRepositoryImpl(get()) }
+        addSingletonFactory<tachiyomi.domain.novel.repository.NovelHighlightRepository> {
+            NovelHighlightRepositoryImpl(get())
+        }
         addSingletonFactory<NovelHistoryRepository> { NovelHistoryRepositoryImpl(get()) }
         addSingletonFactory<tachiyomi.domain.updates.novel.repository.NovelUpdatesRepository> {
             tachiyomi.data.updates.novel.NovelUpdatesRepositoryImpl(get())
