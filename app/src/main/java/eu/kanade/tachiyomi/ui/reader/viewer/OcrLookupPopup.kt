@@ -101,8 +101,6 @@ import eu.kanade.tachiyomi.util.system.toast
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -965,6 +963,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         mediaRequest = mediaRequest,
                         dictionaryOrder = activeProfile.dictionaryOrder,
                         dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                        fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
                     )
                     if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
                         withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -1077,6 +1076,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         mediaRequest = mediaRequest,
                         dictionaryOrder = activeProfile.dictionaryOrder,
                         dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                        fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
                     )
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         when (ankiResult) {
@@ -1789,21 +1789,28 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
 
                             var totalDragX = 0f
                             var totalDragY = 0f
-                            try {
-                                drag(down.id) { change ->
-                                    val delta = change.positionChange()
-                                    totalDragX += delta.x
-                                    totalDragY += delta.y
-                                    // If horizontal swipe is dominant and exceeds threshold, dismiss
-                                    if (kotlin.math.abs(totalDragX) > swipeThreshold &&
-                                        kotlin.math.abs(totalDragX) > kotlin.math.abs(totalDragY) * 1.75f
-                                    ) {
-                                        dismissPopup()
-                                        throw CancellationException("Dismissed by swipe")
-                                    }
+                            var prevPos = down.position
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val delta = change.position - prevPos
+                                prevPos = change.position
+                                totalDragX += delta.x
+                                totalDragY += delta.y
+                                if (kotlin.math.abs(totalDragY) > swipeThreshold &&
+                                    kotlin.math.abs(totalDragY) > kotlin.math.abs(totalDragX) * 1.5f
+                                ) {
+                                    break
                                 }
-                            } catch (e: CancellationException) {
-                                if (e.message != "Dismissed by swipe") throw e
+                                // If horizontal swipe is dominant and exceeds threshold, dismiss
+                                if (kotlin.math.abs(totalDragX) > swipeThreshold &&
+                                    kotlin.math.abs(totalDragX) > kotlin.math.abs(totalDragY) * 1.75f
+                                ) {
+                                    change.consume()
+                                    dismissPopup()
+                                    break
+                                }
                             }
                         }
                     }
@@ -1851,6 +1858,38 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                     onClick = onSelLookup,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) { Text("Lookup", style = MaterialTheme.typography.labelMedium) }
+                            }
+                            if (selCtrl.onShare != null || selCtrl.processTextActions.isNotEmpty()) {
+                                var moreExpanded by remember(selCtrl.text) { mutableStateOf(false) }
+                                Box {
+                                    TextButton(
+                                        onClick = { moreExpanded = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) { Text("More", style = MaterialTheme.typography.labelMedium) }
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = moreExpanded,
+                                        onDismissRequest = { moreExpanded = false },
+                                    ) {
+                                        selCtrl.onShare?.let { onShare ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text("Share") },
+                                                onClick = {
+                                                    moreExpanded = false
+                                                    onShare()
+                                                },
+                                            )
+                                        }
+                                        selCtrl.processTextActions.forEach { action ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text(action.label) },
+                                                onClick = {
+                                                    moreExpanded = false
+                                                    selCtrl.onProcessText?.invoke(action)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             TextButton(
                                 onClick = selCtrl.onClear,
