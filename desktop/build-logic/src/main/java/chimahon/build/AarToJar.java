@@ -1,11 +1,14 @@
 package chimahon.build;
 
+import org.gradle.api.artifacts.transform.CacheableTransform;
 import org.gradle.api.artifacts.transform.InputArtifact;
 import org.gradle.api.artifacts.transform.TransformAction;
 import org.gradle.api.artifacts.transform.TransformOutputs;
 import org.gradle.api.artifacts.transform.TransformParameters;
 import org.gradle.api.file.FileSystemLocation;
 import org.gradle.api.provider.Provider;
+import org.gradle.api.tasks.PathSensitive;
+import org.gradle.api.tasks.PathSensitivity;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,8 +24,10 @@ import java.util.zip.ZipFile;
  * Compose, and every android.* drawable needed at runtime is backed by the
  * desktopand leaves.
  */
+@CacheableTransform
 public abstract class AarToJar implements TransformAction<TransformParameters.None> {
     @InputArtifact
+    @PathSensitive(PathSensitivity.NAME_ONLY)
     public abstract Provider<FileSystemLocation> getInputArtifact();
 
     @Override

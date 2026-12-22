@@ -2,6 +2,8 @@ package chimahon.build;
 
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.tasks.CacheableTask;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.InputFile;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
@@ -9,9 +11,11 @@ import org.gradle.api.tasks.TaskAction;
 import java.nio.file.Path;
 
 /** Generates a JVM MOKO resources jar with Android-signature bridges (see PatchMokoJvm). */
+@CacheableTask
 public abstract class PatchMokoJvmTask extends DefaultTask {
 
     @InputFile
+    @Classpath
     public abstract RegularFileProperty getInputJar();
 
     @OutputFile

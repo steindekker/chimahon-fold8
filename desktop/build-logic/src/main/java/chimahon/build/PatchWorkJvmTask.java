@@ -2,6 +2,8 @@ package chimahon.build;
 
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.tasks.CacheableTask;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.InputFile;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
@@ -9,9 +11,11 @@ import org.gradle.api.tasks.TaskAction;
 import java.nio.file.Path;
 
 /** Generates a JVM WorkManager jar delegating getInstance/isInitialized to DesktopWorkManager. */
+@CacheableTask
 public abstract class PatchWorkJvmTask extends DefaultTask {
 
     @InputFile
+    @Classpath
     public abstract RegularFileProperty getInputJar();
 
     @OutputFile

@@ -5,6 +5,8 @@ import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.tasks.CacheableTask;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Optional;
@@ -21,6 +23,7 @@ import org.objectweb.asm.Type;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,7 +35,6 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,15 +58,19 @@ import java.util.stream.Stream;
  * a wrapper references a missing framework shim. This turns click-time
  * NoClassDefFoundError/NoSuchMethodError crashes into build-time failures.
  */
+@CacheableTask
 public abstract class CheckAndroidLinkageTask extends DefaultTask {
 
     @InputFiles
+    @Classpath
     public abstract ConfigurableFileCollection getScanTargets();
 
     @InputFiles
+    @Classpath
     public abstract ConfigurableFileCollection getDesktopandClasses();
 
     @InputFiles
+    @Classpath
     public abstract ConfigurableFileCollection getSupportJars();
 
     /**
@@ -73,6 +79,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
      * catch missing framework shims hidden behind library wrappers.
      */
     @InputFiles
+    @Classpath
     public abstract ConfigurableFileCollection getRuntimeJars();
 
     /** Maximum number of library wrapper hops to follow from app/module calls. */
@@ -103,73 +110,153 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
         int total() {
             return classes.size() + methods.size() + fields.size();
         }
+
+        void mergeFrom(GapMaps other) {
+            for (Map.Entry<String, Set<String>> e : other.classes.entrySet()) {
+                classes.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+            for (Map.Entry<String, Set<String>> e : other.methods.entrySet()) {
+                methods.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+            for (Map.Entry<String, Set<String>> e : other.fields.entrySet()) {
+                fields.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+        }
+    }
+
+    private static final class JarIndexResult {
+        final File jar;
+        final Map<String, ClassInfo> classes;
+
+        JarIndexResult(File jar, Map<String, ClassInfo> classes) {
+            this.jar = jar;
+            this.classes = classes;
+        }
+    }
+
+    private static final class AppScanResult {
+        final GapMaps gaps = new GapMaps();
+        int scannedCount = 0;
+        final Map<String, Set<String>> wrapperTargets = new TreeMap<>();
+    }
+
+    private static final class WrapperJarScanResult {
+        final GapMaps gaps = new GapMaps();
+        int wrapperClasses = 0;
+        int wrapperMethods = 0;
+        final Map<String, Set<String>> nextTargets = new TreeMap<>();
     }
 
     @TaskAction
     public void verify() throws IOException {
+        // 1. Index :desktop:android-shims classes.
         Map<String, ClassInfo> desktopandIndex = new HashMap<>();
         for (File root : getDesktopandClasses().getFiles()) {
             indexInput(root, desktopandIndex);
         }
 
-        // Compile classpath + runtime jars: used both to resolve non-android
-        // owners for the existing app/module check and to resolve wrapper targets.
-        Map<String, ClassInfo> libraryIndex = new HashMap<>();
-        for (File jar : getSupportJars().getFiles()) {
-            if (jar.isFile() && jar.getName().endsWith(".jar")) {
-                indexJar(jar, libraryIndex, false, true);
+        // 2. Deduplicate supportJars and runtimeJars by canonical path so overlapping
+        // jars are never opened and ASM-parsed twice.
+        List<File> supportJarFiles = deduplicateJars(getSupportJars().getFiles(), null);
+        Set<String> supportCanonPaths = new HashSet<>(supportJarFiles.size() * 2);
+        for (File f : supportJarFiles) {
+            supportCanonPaths.add(canonicalKey(f));
+        }
+        List<File> runtimeJarFiles = deduplicateJars(getRuntimeJars().getFiles(), null);
+        List<File> runtimeOnlyJarFiles = new ArrayList<>();
+        for (File f : runtimeJarFiles) {
+            if (!supportCanonPaths.contains(canonicalKey(f))) {
+                runtimeOnlyJarFiles.add(f);
             }
         }
-        List<File> runtimeJarFiles = collectRuntimeJars();
-        for (File jar : runtimeJarFiles) {
-            indexJar(jar, libraryIndex, false, false);
+
+        // Parallel ASM header indexing of all unique jars (support + runtime-only).
+        List<File> allUniqueJars = new ArrayList<>(supportJarFiles.size() + runtimeOnlyJarFiles.size());
+        allUniqueJars.addAll(supportJarFiles);
+        allUniqueJars.addAll(runtimeOnlyJarFiles);
+
+        List<JarIndexResult> indexedJars = allUniqueJars.parallelStream()
+                .map(jar -> {
+                    Map<String, ClassInfo> local = new HashMap<>();
+                    try {
+                        indexJar(jar, local, false, true);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("Failed to index jar " + jar, e);
+                    }
+                    return new JarIndexResult(jar, local);
+                })
+                .toList();
+
+        // Merge in deterministic order: supportJars (overwrite=true), then runtimeOnlyJars (overwrite=false).
+        Map<String, ClassInfo> libraryIndex = new HashMap<>(65536);
+        Map<String, Map<String, ClassInfo>> indexByCanonPath = new HashMap<>(indexedJars.size() * 2);
+        int supportCount = supportJarFiles.size();
+        for (int i = 0; i < indexedJars.size(); i++) {
+            JarIndexResult r = indexedJars.get(i);
+            indexByCanonPath.put(canonicalKey(r.jar), r.classes);
+            if (i < supportCount) {
+                libraryIndex.putAll(r.classes);
+            } else {
+                for (Map.Entry<String, ClassInfo> e : r.classes.entrySet()) {
+                    libraryIndex.putIfAbsent(e.getKey(), e.getValue());
+                }
+            }
         }
 
-        // Pre-index the app/module classes so calls into them are not mistaken
-        // for external wrapper calls.
-        Map<String, ClassInfo> moduleIndex = new HashMap<>();
-        for (File target : getScanTargets().getFiles()) {
-            if (!target.exists()) continue;
-            indexInput(target, moduleIndex);
+        // Map each runtime class name to the first runtime jar containing it,
+        // so scanRuntimeWrappers only opens jars that actually have target classes.
+        Map<String, File> runtimeClassToJar = new HashMap<>(65536);
+        for (File jar : runtimeJarFiles) {
+            Map<String, ClassInfo> clsMap = indexByCanonPath.get(canonicalKey(jar));
+            if (clsMap != null) {
+                for (String clsName : clsMap.keySet()) {
+                    runtimeClassToJar.putIfAbsent(clsName, jar);
+                }
+            }
         }
+
+        // 3. Read app/module .class bytes once, index moduleIndex in parallel,
+        // and scan them in parallel (merged deterministically).
+        List<byte[]> scanTargetClasses = collectScanTargetClassBytes(getScanTargets().getFiles());
+
+        List<ClassInfo> moduleInfos = scanTargetClasses.parallelStream()
+                .map(CheckAndroidLinkageTask::parseClassInfo)
+                .toList();
+        Map<String, ClassInfo> moduleIndex = new HashMap<>(moduleInfos.size() * 2);
+        for (ClassInfo info : moduleInfos) {
+            moduleIndex.put(info.name, info);
+        }
+
+        List<AppScanResult> perClassResults = scanTargetClasses.parallelStream()
+                .map(bytes -> {
+                    AppScanResult res = new AppScanResult();
+                    int[] count = new int[] { 0 };
+                    scanClass(bytes, desktopandIndex, libraryIndex, moduleIndex, res.gaps, count, res.wrapperTargets);
+                    res.scannedCount = count[0];
+                    return res;
+                })
+                .toList();
 
         GapMaps appGaps = new GapMaps();
-        int[] scannedCount = new int[] { 0 };
-        Map<String, Set<String>> wrapperTargets = new LinkedHashMap<>();
-
-        for (File target : getScanTargets().getFiles()) {
-            if (!target.exists()) continue;
-            if (target.isDirectory()) {
-                try (Stream<Path> walk = Files.walk(target.toPath())) {
-                    for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".class"))::iterator) {
-                        scanClass(Files.readAllBytes(p), desktopandIndex, libraryIndex, moduleIndex,
-                                appGaps, scannedCount, wrapperTargets);
-                    }
-                }
-            } else if (target.isFile() && target.getName().endsWith(".jar")) {
-                try (JarFile jf = new JarFile(target)) {
-                    Enumeration<JarEntry> entries = jf.entries();
-                    while (entries.hasMoreElements()) {
-                        JarEntry entry = entries.nextElement();
-                        if (!entry.isDirectory() && entry.getName().endsWith(".class")) {
-                            try (InputStream is = jf.getInputStream(entry)) {
-                                scanClass(is.readAllBytes(), desktopandIndex, libraryIndex, moduleIndex,
-                                        appGaps, scannedCount, wrapperTargets);
-                            }
-                        }
-                    }
-                }
+        int scannedCount = 0;
+        Map<String, Set<String>> wrapperTargets = new TreeMap<>();
+        for (AppScanResult r : perClassResults) {
+            scannedCount += r.scannedCount;
+            appGaps.mergeFrom(r.gaps);
+            for (Map.Entry<String, Set<String>> e : r.wrapperTargets.entrySet()) {
+                wrapperTargets.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
             }
         }
 
+        // 4. Scan runtime library wrappers up to maxWrapperDepth hops.
         GapMaps libraryGaps = new GapMaps();
         int[] wrapperStats = new int[] { 0, 0 };
         int maxDepth = getMaxWrapperDepth().getOrElse(DEFAULT_MAX_WRAPPER_DEPTH);
-        scanRuntimeWrappers(runtimeJarFiles, wrapperTargets, desktopandIndex, libraryIndex, moduleIndex,
-                libraryGaps, wrapperStats, maxDepth);
+        scanRuntimeWrappers(runtimeJarFiles, runtimeClassToJar, wrapperTargets, desktopandIndex, libraryIndex,
+                moduleIndex, libraryGaps, wrapperStats, maxDepth);
 
         StringBuilder report = new StringBuilder();
-        report.append("SCANNED_CLASSES=").append(scannedCount[0]).append('\n');
+        report.append("SCANNED_CLASSES=").append(scannedCount).append('\n');
         report.append("DESKTOPAND_CLASSES=").append(desktopandIndex.size()).append('\n');
         report.append("MISSING_CLASSES=").append(appGaps.classes.size()).append('\n');
         appendGaps(report, appGaps.classes, "C");
@@ -206,23 +293,61 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
 
         getLogger().lifecycle(
                 "checkAndroidLinkage: OK ({} app/module classes verified against {} :desktopand classes, {} runtime wrapper methods verified; 0 gaps)",
-                scannedCount[0], desktopandIndex.size(), wrapperStats[1]);
+                scannedCount, desktopandIndex.size(), wrapperStats[1]);
     }
 
-    private List<File> collectRuntimeJars() {
+    private static String canonicalKey(File f) {
+        try {
+            return f.getCanonicalPath();
+        } catch (IOException e) {
+            return f.getAbsolutePath();
+        }
+    }
+
+    private static List<File> deduplicateJars(Set<File> files, Set<String> excludeCanon) {
         List<File> jars = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (File f : getRuntimeJars().getFiles()) {
+        for (File f : files) {
             if (f == null || !f.isFile() || !f.getName().endsWith(".jar")) continue;
-            String key;
-            try {
-                key = f.getCanonicalPath();
-            } catch (IOException e) {
-                key = f.getAbsolutePath();
-            }
+            String key = canonicalKey(f);
+            if (excludeCanon != null && excludeCanon.contains(key)) continue;
             if (seen.add(key)) jars.add(f);
         }
         return jars;
+    }
+
+    private static List<byte[]> collectScanTargetClassBytes(Set<File> targets) throws IOException {
+        List<byte[]> result = new ArrayList<>(16384);
+        for (File target : targets) {
+            if (!target.exists()) continue;
+            if (target.isDirectory()) {
+                List<Path> classPaths = new ArrayList<>();
+                try (Stream<Path> walk = Files.walk(target.toPath())) {
+                    walk.filter(f -> f.toString().endsWith(".class")).forEach(classPaths::add);
+                }
+                List<byte[]> dirBytes = classPaths.parallelStream().map(p -> {
+                    try {
+                        return Files.readAllBytes(p);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("Failed to read " + p, e);
+                    }
+                }).toList();
+                result.addAll(dirBytes);
+            } else if (target.isFile() && target.getName().endsWith(".jar")) {
+                try (JarFile jf = new JarFile(target)) {
+                    Enumeration<JarEntry> entries = jf.entries();
+                    while (entries.hasMoreElements()) {
+                        JarEntry entry = entries.nextElement();
+                        if (!entry.isDirectory() && entry.getName().endsWith(".class")) {
+                            try (InputStream is = jf.getInputStream(entry)) {
+                                result.add(is.readAllBytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     private static void appendGaps(StringBuilder report, Map<String, Set<String>> gaps, String kind) {
@@ -275,6 +400,13 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
     }
 
     private static void indexClass(byte[] bytes, Map<String, ClassInfo> index, boolean overwrite) {
+        ClassInfo info = parseClassInfo(bytes);
+        if (overwrite || !index.containsKey(info.name)) {
+            index.put(info.name, info);
+        }
+    }
+
+    private static ClassInfo parseClassInfo(byte[] bytes) {
         ClassReader cr = new ClassReader(bytes);
         ClassInfo info = new ClassInfo();
         cr.accept(new ClassVisitor(Opcodes.ASM9) {
@@ -301,9 +433,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                 return null;
             }
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        if (overwrite || !index.containsKey(info.name)) {
-            index.put(info.name, info);
-        }
+        return info;
     }
 
     private static boolean hasMethod(
@@ -553,6 +683,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
      */
     private static void scanRuntimeWrappers(
             List<File> runtimeJars,
+            Map<String, File> runtimeClassToJar,
             Map<String, Set<String>> initialTargets,
             Map<String, ClassInfo> desktopandIndex,
             Map<String, ClassInfo> libraryIndex,
@@ -562,15 +693,15 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
             int maxDepth) throws IOException {
         if (runtimeJars.isEmpty() || initialTargets.isEmpty() || maxDepth <= 0) return;
 
-        Map<String, Set<String>> pending = new LinkedHashMap<>();
+        Map<String, Set<String>> pending = new TreeMap<>();
         for (Map.Entry<String, Set<String>> e : initialTargets.entrySet()) {
             pending.put(e.getKey(), new TreeSet<>(e.getValue()));
         }
         Set<String> scannedTargets = new HashSet<>();
 
         for (int depth = 0; depth < maxDepth && !pending.isEmpty(); depth++) {
-            // Group pending targets by declaring class owner.
-            Map<String, Map<String, Set<String>>> byOwner = new LinkedHashMap<>();
+            // Group pending targets by jar -> owner -> methodKey -> callers.
+            Map<File, Map<String, Map<String, Set<String>>>> byJar = new LinkedHashMap<>();
             for (Map.Entry<String, Set<String>> e : pending.entrySet()) {
                 String target = e.getKey();
                 int dot = target.indexOf('.');
@@ -580,30 +711,48 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                 String classKey = owner + "#" + methodKey;
                 if (scannedTargets.contains(classKey)) continue;
                 scannedTargets.add(classKey);
-                byOwner.computeIfAbsent(owner, k -> new LinkedHashMap<>())
+                if (moduleIndex.containsKey(owner) || desktopandIndex.containsKey(owner)) continue;
+                File jar = runtimeClassToJar.get(owner);
+                if (jar == null) continue;
+                byJar.computeIfAbsent(jar, k -> new TreeMap<>())
+                        .computeIfAbsent(owner, k -> new TreeMap<>())
                         .put(methodKey, e.getValue());
             }
-            if (byOwner.isEmpty()) break;
+            if (byJar.isEmpty()) break;
 
-            Map<String, Set<String>> next = new LinkedHashMap<>();
-            for (File jar : runtimeJars) {
+            List<Map.Entry<File, Map<String, Map<String, Set<String>>>>> jarWork = new ArrayList<>(byJar.entrySet());
+            List<WrapperJarScanResult> jarResults = jarWork.parallelStream().map(entry -> {
+                File jar = entry.getKey();
+                Map<String, Map<String, Set<String>>> targetsInJar = entry.getValue();
+                WrapperJarScanResult res = new WrapperJarScanResult();
+                int[] localStats = new int[] { 0, 0 };
                 try (JarFile jf = new JarFile(jar)) {
-                    Enumeration<JarEntry> entries = jf.entries();
-                    while (entries.hasMoreElements()) {
-                        JarEntry entry = entries.nextElement();
-                        String entryName = entry.getName();
-                        if (entry.isDirectory() || !entryName.endsWith(".class")) continue;
-                        String internalName = entryName.substring(0, entryName.length() - 6);
-                        Map<String, Set<String>> targetMethods = byOwner.remove(internalName);
-                        if (targetMethods == null) continue;
-                        if (moduleIndex.containsKey(internalName) || desktopandIndex.containsKey(internalName)) continue;
+                    for (Map.Entry<String, Map<String, Set<String>>> clsEntry : targetsInJar.entrySet()) {
+                        String internalName = clsEntry.getKey();
+                        JarEntry je = jf.getJarEntry(internalName + ".class");
+                        if (je == null || je.isDirectory()) continue;
                         byte[] bytes;
-                        try (InputStream is = jf.getInputStream(entry)) {
+                        try (InputStream is = jf.getInputStream(je)) {
                             bytes = is.readAllBytes();
                         }
-                        scanLibraryWrapperClass(bytes, internalName, targetMethods, desktopandIndex, libraryIndex,
-                                moduleIndex, libraryGaps, wrapperStats, next);
+                        scanLibraryWrapperClass(bytes, internalName, clsEntry.getValue(), desktopandIndex,
+                                libraryIndex, moduleIndex, res.gaps, localStats, res.nextTargets);
                     }
+                } catch (IOException ex) {
+                    throw new UncheckedIOException("Failed to scan wrapper jar " + jar, ex);
+                }
+                res.wrapperClasses = localStats[0];
+                res.wrapperMethods = localStats[1];
+                return res;
+            }).toList();
+
+            Map<String, Set<String>> next = new TreeMap<>();
+            for (WrapperJarScanResult r : jarResults) {
+                wrapperStats[0] += r.wrapperClasses;
+                wrapperStats[1] += r.wrapperMethods;
+                libraryGaps.mergeFrom(r.gaps);
+                for (Map.Entry<String, Set<String>> e : r.nextTargets.entrySet()) {
+                    next.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
                 }
             }
             pending = next;
@@ -670,12 +819,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                         if (owner == null || owner.startsWith("[") || isAndroidFrameworkType(owner)) return;
                         String target = resolveLibraryMethodTarget(owner, mname, mdesc, moduleIndex, libraryIndex);
                         if (target == null) return;
-                        String classKey = target;
-                        if (nextTargets.containsKey(classKey)) {
-                            nextTargets.get(classKey).addAll(appCallers);
-                        } else {
-                            nextTargets.put(classKey, new TreeSet<>(appCallers));
-                        }
+                        nextTargets.computeIfAbsent(target, k -> new TreeSet<>()).addAll(appCallers);
                     }
 
                     @Override

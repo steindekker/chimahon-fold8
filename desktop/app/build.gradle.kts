@@ -5,6 +5,8 @@ import chimahon.build.PatchWorkJvmTask
 import chimahon.build.desktopJarCompileOnly
 import chimahon.build.desktopJarImpl
 import chimahon.build.mihonDir
+import org.gradle.api.file.ArchiveOperations
+import org.gradle.kotlin.dsl.support.serviceOf
 import java.util.Properties
 
 // Runnable Compose Desktop module: compiles upstream Chimahon sources directly
@@ -486,7 +488,8 @@ val extractMpvDesktop = tasks.register<Sync>("extractMpvDesktop") {
     description = "Unpacks the resolved mpv-desktop release asset into build/mpv-desktop."
     enabled = hasMpvDesktop
     if (hasMpvDesktop) {
-        from(mpvDesktopNative.files.map { zipTree(it) })
+        val ops = serviceOf<ArchiveOperations>()
+        from(mpvDesktopNative.elements.map { elems -> elems.map { ops.zipTree(it.asFile) } })
     }
     into(mpvDesktopDir)
 }
@@ -504,8 +507,8 @@ val mpvAssetsDir = layout.buildDirectory.dir("mpv-assets")
 val extractMpvAssets = tasks.register<Sync>("extractMpvAssets") {
     group = "build setup"
     description = "Extracts cacert.pem and subfont.ttf from aniyomi-mpv-lib AAR."
-    val aarFile = mpvAssetsAar.files.single()
-    from(zipTree(aarFile)) {
+    val ops = serviceOf<ArchiveOperations>()
+    from(mpvAssetsAar.elements.map { elems -> ops.zipTree(elems.single().asFile) }) {
         include("assets/cacert.pem", "assets/subfont.ttf")
         eachFile { path = name }
         includeEmptyDirs = false
@@ -628,10 +631,13 @@ val jarApp by tasks.registering(Jar::class) {
 val stripSqliteJdbc by tasks.registering(Jar::class) {
     group = "application"
     description = "Repacks sqlite-jdbc without FreeBSD/Mac/Android/32-bit/rare-arch natives."
-    val sqliteJar = sqliteJdbcRuntime.files.single { it.name.startsWith("sqlite-jdbc-") }
-    archiveFileName.set(sqliteJar.name)
+    val sqliteJarProvider = sqliteJdbcRuntime.elements.map { elems ->
+        elems.single { it.asFile.name.startsWith("sqlite-jdbc-") }.asFile
+    }
+    archiveFileName.set(sqliteJarProvider.map { it.name })
     destinationDirectory.set(layout.buildDirectory.dir("generated-sqlite-jdbc"))
-    from(zipTree(sqliteJar)) {
+    val ops = serviceOf<ArchiveOperations>()
+    from(sqliteJarProvider.map { ops.zipTree(it) }) {
         exclude(
             "org/sqlite/native/FreeBSD/**",
             "org/sqlite/native/Mac/**",
@@ -647,18 +653,20 @@ val stripSqliteJdbc by tasks.registering(Jar::class) {
             "org/sqlite/native/Windows/x86/**",
         )
     }
+    outputs.cacheIf { true }
 }
 
 // Closure-trim allowlisted lib jars (icons far beyond app usage, compose
 // desktop leaf jars, guava-jre, paging desktop): keep only classes reachable
-// from app.jar + patched lib-first jars + META-INF/services providers.
+// from app + android-shims classes + patched lib-first jars + META-INF/services providers.
 val trimLibJars by tasks.registering(chimahon.build.ClosureTrimJarsTask::class) {
     group = "application"
     description = "Repacks allowlisted lib jars with only app-reachable classes (closure trim)."
-    dependsOn(jarApp, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    dependsOn("compileKotlinJvm", ":desktop:android-shims:compileJava", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     rootJars.from(
-        jarApp.map { it.archiveFile.get() },
+        main.output.classesDirs,
+        project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"),
         patchCoilCore.map { it.outputJar.get() },
         patchCoilJvm.map { it.outputJar.get() },
         patchMokoJvm.map { it.outputJar.get() },
@@ -704,11 +712,20 @@ val buildNativeLibs by tasks.registering {
     val cmakeOverrideProp = providers.gradleProperty("chimahon.cmake")
     val gradleJavaHome = org.gradle.internal.jvm.Jvm.current().javaHome.absolutePath
     inputs.files(fileTree(nativeBuildDir) {
-        exclude("build/**", "out/**", "screenai-colab/**")
-    })
-    inputs.dir(mihon.resolve("chimahon/src/main/cpp"))
-    inputs.dir(mihon.resolve("dictionary-renderer-core"))
+        exclude("build/**", "out/**", "screenai-colab/**", "**/tests/**", "tests/**", "**/bench/**", "bench/**", "**/docs/**", "docs/**", "**/*.md")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree(mihon.resolve("chimahon/src/main/cpp")) {
+        exclude("**/tests/**", "tests/**", "**/bench/**", "bench/**", "**/docs/**", "docs/**", "**/*.md")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree(mihon.resolve("dictionary-renderer-core")) {
+        exclude("**/tests/**", "tests/**", "**/bench/**", "bench/**", "**/docs/**", "docs/**", "**/*.md")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("osName", System.getProperty("os.name"))
+    inputs.property("osArch", System.getProperty("os.arch"))
+    inputs.property("javaVersion", System.getProperty("java.version"))
+    inputs.property("cmakeOverride", cmakeOverrideProp.orElse(""))
     outputs.dir(nativeBuildOutDir)
+    outputs.cacheIf { true }
 
     doLast {
         val osName = System.getProperty("os.name").lowercase()
@@ -784,6 +801,15 @@ val buildNativeLibs by tasks.registering {
                 add("-DCMAKE_CXX_COMPILER=${mingwGpp.absolutePath.replace('\\', '/')}")
                 if (gcc.isFile) add("-DCMAKE_C_COMPILER=${gcc.absolutePath.replace('\\', '/')}")
             }
+            val compilerLauncher = findExecutable("sccache") ?: findExecutable("ccache")
+            if (compilerLauncher != null) {
+                val launcherPath = compilerLauncher.absolutePath.replace('\\', '/')
+                add("-DCMAKE_C_COMPILER_LAUNCHER=$launcherPath")
+                add("-DCMAKE_CXX_COMPILER_LAUNCHER=$launcherPath")
+            }
+            if (!isWin && !isMac && (findExecutable("ld.lld") != null || findExecutable("lld") != null)) {
+                add("-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld")
+            }
         }
 
         val buildDir = cmakeBuildDir.get().asFile
@@ -799,17 +825,19 @@ val buildNativeLibs by tasks.registering {
             }
         }
 
-        val configureCmd = buildList {
-            add(cmakeExe.absolutePath)
-            add("-S"); add(nativeBuildDir.absolutePath)
-            add("-B"); add(buildDir.absolutePath)
-            addAll(generatorArgs)
-            addAll(compilerArgs)
-            add("-DCMAKE_BUILD_TYPE=Release")
-            add("-DMIHON_DIR=${mihon.absolutePath}")
-            add("-DJAVA_HOME=$javaHome")
+        if (!buildDir.resolve("build.ninja").isFile) {
+            val configureCmd = buildList {
+                add(cmakeExe.absolutePath)
+                add("-S"); add(nativeBuildDir.absolutePath)
+                add("-B"); add(buildDir.absolutePath)
+                addAll(generatorArgs)
+                addAll(compilerArgs)
+                add("-DCMAKE_BUILD_TYPE=Release")
+                add("-DMIHON_DIR=${mihon.absolutePath}")
+                add("-DJAVA_HOME=$javaHome")
+            }
+            runCmd(*configureCmd.toTypedArray())
         }
-        runCmd(*configureCmd.toTypedArray())
 
         val jobs = Runtime.getRuntime().availableProcessors().coerceAtLeast(2).toString()
         runCmd(cmakeExe.absolutePath, "--build", buildDir.absolutePath, "--parallel", jobs)
@@ -871,9 +899,19 @@ tasks.register<Exec>("generateJlinkRuntime") {
         "--output", jlinkOutProvider.get().asFile.absolutePath,
     )
     inputs.property("modules", jlinkModules)
+    inputs.property("javaVersion", System.getProperty("java.version"))
+    inputs.property("javaVendor", System.getProperty("java.vendor"))
+    inputs.property("osName", System.getProperty("os.name"))
+    inputs.property("osArch", System.getProperty("os.arch"))
     outputs.dir(jlinkOutProvider)
+    outputs.cacheIf { true }
     doFirst {
         jlinkOutProvider.get().asFile.deleteRecursively()
+    }
+    doLast {
+        jlinkOutProvider.get().asFile.walkTopDown().forEach { f ->
+            if (!f.canWrite()) f.setWritable(true, true)
+        }
     }
 }
 
@@ -999,8 +1037,11 @@ tasks.register<Sync>("prepareRelease") {
             include("drawable*/**", "mipmap*/**", "values/colors.xml", "values/strings.xml")
         }
     }
-    from(jlinkRuntimeDir.get().asFile) {
+    from(jlinkRuntimeDir) {
         into("jre")
+        filePermissions {
+            user { write = true }
+        }
     }
 }
 
