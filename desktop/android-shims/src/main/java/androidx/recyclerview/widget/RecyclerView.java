@@ -456,9 +456,16 @@ public class RecyclerView extends ViewGroup {
     void smoothScrollInternal(int dx, int dy) {
         if (mScroller == null) mScroller = new Scroller(getContext());
         removeCallbacks(mFlingTick);
-        mScroller.startScroll(getScrollX(), getScrollY(), dx, dy, 300);
+        mScroller.startScroll(getScrollX(), getScrollY(), dx, dy, 260);
         setScrollState(SCROLL_STATE_SETTLING);
-        postDelayed(mFlingTick, 16);
+        invalidate();
+    }
+
+    @Override
+    public void computeScroll() {
+        if (mScroller != null && !mScroller.isFinished()) {
+            flingTick();
+        }
     }
 
     private void flingTick() {
@@ -473,9 +480,6 @@ public class RecyclerView extends ViewGroup {
             invalidate();
             if (mScroller.isFinished()) {
                 setScrollState(SCROLL_STATE_IDLE);
-            } else {
-                removeCallbacks(mFlingTick);
-                postDelayed(mFlingTick, 16);
             }
         } else {
             setScrollState(SCROLL_STATE_IDLE);
@@ -494,7 +498,7 @@ public class RecyclerView extends ViewGroup {
         removeCallbacks(mFlingTick);
         mScroller.fling(getScrollX(), getScrollY(), velocityX, velocityY, 0, 0, 0, maxOffset);
         setScrollState(SCROLL_STATE_SETTLING);
-        postDelayed(mFlingTick, 16);
+        invalidate();
         return maxOffset > 0;
     }
 

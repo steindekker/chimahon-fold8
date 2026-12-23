@@ -643,6 +643,7 @@ public class View {
     // --- standard View drawing/measurement surface used by AndroidX/SSIV ---
 
     public void draw(android.graphics.Canvas canvas) {
+        computeScroll();
         if (background != null) {
             background.setBounds(0, 0, width, height);
             background.draw(canvas);

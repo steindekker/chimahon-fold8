@@ -252,22 +252,35 @@ public class ViewGroup extends View implements ViewParent {
     }
 
     protected void dispatchDraw(Canvas canvas) {
+        int vw = getWidth();
+        int vh = getHeight();
+        int sxView = getScrollX();
+        int syView = getScrollY();
         for (View child : children) {
             if (child.getVisibility() != VISIBLE) continue;
-            int save = canvas.save();
-            canvas.translate(child.getLeft(), child.getTop());
             int cw = child.getWidth();
             int ch = child.getHeight();
+            float tx = child.getTranslationX();
+            float ty = child.getTranslationY();
+            float sx = child.getScaleX();
+            float sy = child.getScaleY();
+            // Frustum-cull offscreen children (e.g. offscreen ViewPager / RecyclerView pages)
+            // so stationary zoom/pan and page transitions only render visible bitmaps.
+            if (sx == 1f && sy == 1f && vw > 0 && vh > 0 && cw > 0 && ch > 0) {
+                float cl = child.getLeft() + tx;
+                float ct = child.getTop() + ty;
+                if (cl + cw <= sxView || cl >= sxView + vw || ct + ch <= syView || ct >= syView + vh) {
+                    continue;
+                }
+            }
+            int save = canvas.save();
+            canvas.translate(child.getLeft(), child.getTop());
             if (cw > 0 && ch > 0) {
                 canvas.clipRect(0, 0, cw, ch);
             }
-            float tx = child.getTranslationX();
-            float ty = child.getTranslationY();
             if (tx != 0f || ty != 0f) {
                 canvas.translate(tx, ty);
             }
-            float sx = child.getScaleX();
-            float sy = child.getScaleY();
             if (sx != 1f || sy != 1f) {
                 canvas.scale(sx, sy, child.getPivotX(), child.getPivotY());
             }

@@ -141,7 +141,8 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
     }
     LaunchedEffect(invalidateChannel) {
         for (ignored in invalidateChannel) {
-            withFrameNanos {
+            withFrameNanos { frameTimeNanos ->
+                android.view.Choreographer.dispatchPendingFrames(frameTimeNanos)
                 frameTick++
             }
         }
@@ -551,7 +552,9 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             host.markLayout()
             requestFrame()
         }
+        android.view.Choreographer.setFramePump { requestFrame() }
         onDispose {
+            android.view.Choreographer.setFramePump(null)
             desktopand.ViewHooks.setInvalidateHook(null)
             desktopand.ViewHooks.setLayoutHook(null)
             DesktopReaderInput.keyHandler = null

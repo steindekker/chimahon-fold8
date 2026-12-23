@@ -117,7 +117,11 @@ public class DirectionalViewPager extends ViewGroup {
     }
 
     void initViewPager() {
-        mScroller = new Scroller(getContext());
+        // Match Android ViewPager's quintic ease-out interpolator for crisp, natural deceleration.
+        mScroller = new Scroller(getContext(), t -> {
+            float f = t - 1.0f;
+            return f * f * f * f * f + 1.0f;
+        });
         ViewConfiguration vc = ViewConfiguration.get(getContext());
         mTouchSlop = vc.getScaledTouchSlop();
         mMinimumVelocity = vc.getScaledMinimumFlingVelocity();
@@ -266,11 +270,10 @@ public class DirectionalViewPager extends ViewGroup {
             return;
         }
         int delta = Math.abs(mIsHorizontal ? dx : dy);
-        int duration = Math.min(350, Math.max(150, (int) (200f * (1f + (float) delta / pageSize))));
+        int duration = Math.min(260, Math.max(140, (int) (180f * (0.5f + 0.5f * (float) delta / pageSize))));
         mScroller.startScroll(sx, sy, dx, dy, duration);
         setScrollState(SCROLL_STATE_SETTLING);
         removeCallbacks(mScrollTick);
-        postDelayed(mScrollTick, 16);
         invalidate();
     }
 
@@ -437,8 +440,7 @@ public class DirectionalViewPager extends ViewGroup {
                 mScroller.abortAnimation();
                 finishScroll();
             } else {
-                removeCallbacks(mScrollTick);
-                postDelayed(mScrollTick, 16);
+                // Driven directly by View.draw() -> computeScroll() at native vsync refresh rate.
                 invalidate();
             }
         } else if (!mScroller.isFinished()) {

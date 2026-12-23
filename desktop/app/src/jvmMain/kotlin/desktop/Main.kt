@@ -140,6 +140,11 @@ fun main(args: Array<String>) {
             title = "Chimahon Desktop",
             state = windowState,
         ) {
+            LaunchedEffect(window) {
+                runCatching {
+                    System.err.println("[desktop] Skiko renderApi=${window.renderApi}")
+                }
+            }
             val baseDensity = LocalDensity.current
             val effectiveDensity = if (uiScaleOverride != null && (baseDensity.density <= 1.05f || hasExplicitUiScaleOverride())) {
                 Density(density = uiScaleOverride, fontScale = baseDensity.fontScale)
