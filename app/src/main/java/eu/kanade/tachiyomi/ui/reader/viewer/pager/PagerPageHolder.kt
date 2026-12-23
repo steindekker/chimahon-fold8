@@ -883,7 +883,7 @@ class PagerPageHolder(
         maxSwapDim: Int,
         transparentGutter: Boolean = true,
     ): Bitmap? {
-        val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+        val isLTR = (viewer is L2RPagerViewer) xor viewer.config.invertDoublePages
         val leftBmp = if (isLTR) bmp1 else bmp2
         val rightBmp = if (isLTR) bmp2 else bmp1
         val leftCrop = if (isLTR) crop1 else crop2
@@ -1176,7 +1176,7 @@ class PagerPageHolder(
             }
         }
 
-        val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+        val isLTR = (viewer is L2RPagerViewer) xor viewer.config.invertDoublePages
         val centerMargin = calculateCenterMargin(imageBitmap.height, imageBitmap2.height)
 
         // Store dimensions for the OCR mapper

@@ -233,10 +233,7 @@ class PagerConfig(
         }
 
     override fun defaultNavigation(): ViewerNavigation {
-        return when (viewer) {
-            is VerticalPagerViewer -> LNavigation()
-            else -> RightAndLeftNavigation()
-        }
+        return RightAndLeftNavigation()
     }
 
     override fun updateNavigation(navigationMode: Int) {

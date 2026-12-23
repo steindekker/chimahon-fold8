@@ -54,7 +54,8 @@ class R2LPagerViewer(
 }
 
 /**
- * Implementation of a vertical (top to bottom) PagerViewer.
+ * Implementation of a vertical (top to bottom) PagerViewer with manga right-to-left conventions
+ * for double-page spreads and left/right navigation.
  */
 class VerticalPagerViewer(
     activity: ReaderActivity,
@@ -67,5 +68,31 @@ class VerticalPagerViewer(
      */
     override fun createPager(): Pager {
         return Pager(activity, isHorizontal = false)
+    }
+
+    override fun moveToNext() {
+        if (tryAdvancePanelForward()) return
+        stepToNextItem()
+    }
+
+    override fun moveToPrevious() {
+        if (tryAdvancePanelBackward()) return
+        stepToPreviousItem()
+    }
+
+    /** Manga RTL: left moves forward (or pans left while zoomed). */
+    override fun moveLeft() {
+        if (tryAdvancePanelForward()) return
+        if (!tryPanLeft()) {
+            stepToNextItem()
+        }
+    }
+
+    /** Manga RTL: right moves backward (or pans right while zoomed). */
+    override fun moveRight() {
+        if (tryAdvancePanelBackward()) return
+        if (!tryPanRight()) {
+            stepToPreviousItem()
+        }
     }
 }

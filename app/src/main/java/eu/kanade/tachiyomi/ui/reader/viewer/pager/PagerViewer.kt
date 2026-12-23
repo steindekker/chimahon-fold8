@@ -569,16 +569,46 @@ abstract class PagerViewer(
         }
     }
 
+    protected fun stepToNextItem() {
+        if (pager.currentItem != adapter.count - 1) {
+            pager.setCurrentItem(pager.currentItem + 1, config.usePageTransitions && !config.eInkMode)
+        }
+    }
+
+    protected fun stepToPreviousItem() {
+        if (pager.currentItem != 0) {
+            pager.setCurrentItem(pager.currentItem - 1, config.usePageTransitions && !config.eInkMode)
+        }
+    }
+
+    protected fun tryPanLeft(): Boolean {
+        val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        if (holder != null && !config.panelNavigation && config.navigateToPan && holder.canPanLeft()) {
+            holder.panLeft()
+            return true
+        }
+        return false
+    }
+
+    protected fun tryPanRight(): Boolean {
+        val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        if (holder != null && !config.panelNavigation && config.navigateToPan && holder.canPanRight()) {
+            holder.panRight()
+            return true
+        }
+        return false
+    }
+
     private fun tryAdvancePanelRight(): Boolean {
         return when (this) {
-            is R2LPagerViewer -> tryAdvancePanelBackward()
+            is R2LPagerViewer, is VerticalPagerViewer -> tryAdvancePanelBackward()
             else -> tryAdvancePanelForward()
         }
     }
 
     private fun tryAdvancePanelLeft(): Boolean {
         return when (this) {
-            is R2LPagerViewer -> tryAdvancePanelForward()
+            is R2LPagerViewer, is VerticalPagerViewer -> tryAdvancePanelForward()
             else -> tryAdvancePanelBackward()
         }
     }
