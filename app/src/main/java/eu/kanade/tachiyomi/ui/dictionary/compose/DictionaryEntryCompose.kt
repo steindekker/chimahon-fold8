@@ -45,7 +45,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Pending
@@ -321,7 +320,6 @@ fun DictionaryEntryCompose(
     modifier: Modifier = Modifier,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
     onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
-    onExplainTerm: ((Int) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
     onTabSelect: ((Int) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -755,7 +753,6 @@ fun DictionaryEntryCompose(
                             NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
                                 onAnkiLookup, onAnkiQuickAdd, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
                                 accent, onBg,
-                                onExplainTerm = onExplainTerm,
                                 onTextSelectionActiveChange = { active ->
                                     activeSelectionCards = if (active) {
                                         activeSelectionCards + index
@@ -1184,37 +1181,6 @@ private fun PopupActionButton(
  * group headers write it on long-press); it is only *passed* here. It is the raw dictionary name
  * from [DictionaryGroup.dictName], not the display title, matching the WebView's export key.
  */
-@Composable
-internal fun TermCardExplainAction(
-    resultIndex: Int,
-    onExplainTerm: (Int) -> Unit,
-    onBg: Color,
-    buttonSize: androidx.compose.ui.unit.Dp = 28.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
-    buttonColor: Color? = null,
-) {
-    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
-    val explainAction = rememberUpdatedState { onExplainTerm(resultIndex) }
-    val onClick = remember { { explainAction.value() } }
-    PopupActionButton(
-        onClick = onClick,
-        onBg = onBg,
-        modifier = Modifier.size(buttonSize),
-    ) { highlighted ->
-        val iconTint by animateColorAsState(
-            targetValue = if (highlighted) onBg else restingTint,
-            animationSpec = tween(durationMillis = 180),
-            label = "aiExplainTint",
-        )
-        Icon(
-            imageVector = Icons.Outlined.AutoAwesome,
-            contentDescription = "Explain in context",
-            tint = iconTint,
-            modifier = Modifier.size(iconSize),
-        )
-    }
-}
-
 @Composable
 internal fun TermCardAnkiActions(
     resultIndex: Int,

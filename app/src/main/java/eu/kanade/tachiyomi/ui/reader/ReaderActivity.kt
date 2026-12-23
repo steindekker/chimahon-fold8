@@ -814,27 +814,6 @@ class ReaderActivity : BaseActivity() {
         if (popupState != null || ocrPopupVisible) {
             val defaultProfile = chimahon.anki.AnkiProfile.EMPTY
             val defaultRepo = remember { dictionaryRepository }
-            LaunchedEffect(ocrPopupDesktopController) {
-                ocrPopupDesktopController.requestPageContext = {
-                    val viewer = viewModel.state.value.viewer
-                    val page = ((viewer as? PagerViewer)?.currentPage ?: (viewer as? WebtoonViewer)?.currentPage) as? ReaderPage
-                    if (page != null) {
-                        val blocks = buildList {
-                            addAll(viewModel.getOcrBlocks(page))
-                            if ((viewer as? PagerViewer)?.config?.doublePages == true) {
-                                val nextPage = page.chapter.pages?.getOrNull(page.index + 1)
-                                if (nextPage != null) addAll(viewModel.getOcrBlocks(nextPage))
-                            }
-                        }
-                        blocks
-                            .map { it.lines.joinToString("").trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                    } else {
-                        emptyList()
-                    }
-                }
-            }
 
             OcrLookupPopup(
                 visible = ocrPopupVisible,
