@@ -831,8 +831,13 @@ internal object HoshiOmakaseSetup {
             }
             val bridge = AnkiBridgeFactory.create(context)
             if (!bridge.isAvailable() || !bridge.hasPermission()) {
-                val appLabel = detectedApp?.label ?: "Anki"
-                updateStep(OmakaseStep.ANKI, OmakaseStepState.Skipped("Grant $appLabel permission to auto-configure"))
+                val detail = if (bridge is chimahon.anki.AnkiConnectBridge) {
+                    "Start Anki with AnkiConnect, then click to retry"
+                } else {
+                    val appLabel = detectedApp?.label ?: "Anki"
+                    "Grant $appLabel permission to auto-configure"
+                }
+                updateStep(OmakaseStep.ANKI, OmakaseStepState.Skipped(detail))
                 // Leave donePref false so we auto-configure as soon as AnkiDroid/kuma3 or AnkiConnect is ready.
                 return
             }

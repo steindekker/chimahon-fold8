@@ -1,0 +1,921 @@
+package chimahon.build;
+
+import org.gradle.api.DefaultTask;
+import org.gradle.api.GradleException;
+import org.gradle.api.file.ConfigurableFileCollection;
+import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.provider.Property;
+import org.gradle.api.tasks.CacheableTask;
+import org.gradle.api.tasks.Classpath;
+import org.gradle.api.tasks.Input;
+import org.gradle.api.tasks.InputFiles;
+import org.gradle.api.tasks.Optional;
+import org.gradle.api.tasks.OutputFile;
+import org.gradle.api.tasks.TaskAction;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.stream.Stream;
+
+/**
+ * ASM bytecode link-check verifying that every android.*, dalvik.*, and
+ * javax.microedition.* class, method, and field referenced by compiled desktop
+ * app and project modules exists in :desktop:android-shims.
+ *
+ * <p>AndroidX and other runtime libraries are compiled against the full Android
+ * SDK, so their wrapper methods can also call framework APIs that :desktop:android-shims
+ * does not implement (e.g. ContextCompat.getExternalFilesDirs -> Context.getExternalFilesDirs,
+ * androidx.biometric.BiometricManager -> android.hardware.biometrics.BiometricManager).
+ * The check therefore also follows calls from app/module bytecode into runtime
+ * library jars (bounded to maxWrapperDepth wrapper hops) and fails the build when
+ * a wrapper references a missing framework shim. This turns click-time
+ * NoClassDefFoundError/NoSuchMethodError crashes into build-time failures.
+ */
+@CacheableTask
+public abstract class CheckAndroidLinkageTask extends DefaultTask {
+
+    @InputFiles
+    @Classpath
+    public abstract ConfigurableFileCollection getScanTargets();
+
+    @InputFiles
+    @Classpath
+    public abstract ConfigurableFileCollection getDesktopandClasses();
+
+    @InputFiles
+    @Classpath
+    public abstract ConfigurableFileCollection getSupportJars();
+
+    /**
+     * Runtime dependency jars (AndroidX/third-party libraries actually shipped).
+     * Methods invoked from app/module bytecode are scanned inside these jars to
+     * catch missing framework shims hidden behind library wrappers.
+     */
+    @InputFiles
+    @Classpath
+    public abstract ConfigurableFileCollection getRuntimeJars();
+
+    /** Maximum number of library wrapper hops to follow from app/module calls. */
+    @Input
+    @Optional
+    public abstract Property<Integer> getMaxWrapperDepth();
+
+    @OutputFile
+    public abstract RegularFileProperty getReportFile();
+
+    private static final int DEFAULT_MAX_WRAPPER_DEPTH = 3;
+
+    private static final class ClassInfo {
+        String name;
+        String superName;
+        final List<String> interfaces = new ArrayList<>();
+        final Set<String> methods = new HashSet<>();
+        // Methods that actually have bytecode (not abstract/native).
+        final Set<String> codeMethods = new HashSet<>();
+        final Set<String> fields = new HashSet<>();
+    }
+
+    private static final class GapMaps {
+        final Map<String, Set<String>> classes = new TreeMap<>();
+        final Map<String, Set<String>> methods = new TreeMap<>();
+        final Map<String, Set<String>> fields = new TreeMap<>();
+
+        int total() {
+            return classes.size() + methods.size() + fields.size();
+        }
+
+        void mergeFrom(GapMaps other) {
+            for (Map.Entry<String, Set<String>> e : other.classes.entrySet()) {
+                classes.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+            for (Map.Entry<String, Set<String>> e : other.methods.entrySet()) {
+                methods.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+            for (Map.Entry<String, Set<String>> e : other.fields.entrySet()) {
+                fields.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+        }
+    }
+
+    private static final class JarIndexResult {
+        final File jar;
+        final Map<String, ClassInfo> classes;
+
+        JarIndexResult(File jar, Map<String, ClassInfo> classes) {
+            this.jar = jar;
+            this.classes = classes;
+        }
+    }
+
+    private static final class AppScanResult {
+        final GapMaps gaps = new GapMaps();
+        int scannedCount = 0;
+        final Map<String, Set<String>> wrapperTargets = new TreeMap<>();
+    }
+
+    private static final class WrapperJarScanResult {
+        final GapMaps gaps = new GapMaps();
+        int wrapperClasses = 0;
+        int wrapperMethods = 0;
+        final Map<String, Set<String>> nextTargets = new TreeMap<>();
+    }
+
+    @TaskAction
+    public void verify() throws IOException {
+        // 1. Index :desktop:android-shims classes.
+        Map<String, ClassInfo> desktopandIndex = new HashMap<>();
+        for (File root : getDesktopandClasses().getFiles()) {
+            indexInput(root, desktopandIndex);
+        }
+
+        // 2. Deduplicate supportJars and runtimeJars by canonical path so overlapping
+        // jars are never opened and ASM-parsed twice.
+        List<File> supportJarFiles = deduplicateJars(getSupportJars().getFiles(), null);
+        Set<String> supportCanonPaths = new HashSet<>(supportJarFiles.size() * 2);
+        for (File f : supportJarFiles) {
+            supportCanonPaths.add(canonicalKey(f));
+        }
+        List<File> runtimeJarFiles = deduplicateJars(getRuntimeJars().getFiles(), null);
+        List<File> runtimeOnlyJarFiles = new ArrayList<>();
+        for (File f : runtimeJarFiles) {
+            if (!supportCanonPaths.contains(canonicalKey(f))) {
+                runtimeOnlyJarFiles.add(f);
+            }
+        }
+
+        // Parallel ASM header indexing of all unique jars (support + runtime-only).
+        List<File> allUniqueJars = new ArrayList<>(supportJarFiles.size() + runtimeOnlyJarFiles.size());
+        allUniqueJars.addAll(supportJarFiles);
+        allUniqueJars.addAll(runtimeOnlyJarFiles);
+
+        List<JarIndexResult> indexedJars = allUniqueJars.parallelStream()
+                .map(jar -> {
+                    Map<String, ClassInfo> local = new HashMap<>();
+                    try {
+                        indexJar(jar, local, false, true);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("Failed to index jar " + jar, e);
+                    }
+                    return new JarIndexResult(jar, local);
+                })
+                .toList();
+
+        // Merge in deterministic order: supportJars (overwrite=true), then runtimeOnlyJars (overwrite=false).
+        Map<String, ClassInfo> libraryIndex = new HashMap<>(65536);
+        Map<String, Map<String, ClassInfo>> indexByCanonPath = new HashMap<>(indexedJars.size() * 2);
+        int supportCount = supportJarFiles.size();
+        for (int i = 0; i < indexedJars.size(); i++) {
+            JarIndexResult r = indexedJars.get(i);
+            indexByCanonPath.put(canonicalKey(r.jar), r.classes);
+            if (i < supportCount) {
+                libraryIndex.putAll(r.classes);
+            } else {
+                for (Map.Entry<String, ClassInfo> e : r.classes.entrySet()) {
+                    libraryIndex.putIfAbsent(e.getKey(), e.getValue());
+                }
+            }
+        }
+
+        // Map each runtime class name to the first runtime jar containing it,
+        // so scanRuntimeWrappers only opens jars that actually have target classes.
+        Map<String, File> runtimeClassToJar = new HashMap<>(65536);
+        for (File jar : runtimeJarFiles) {
+            Map<String, ClassInfo> clsMap = indexByCanonPath.get(canonicalKey(jar));
+            if (clsMap != null) {
+                for (String clsName : clsMap.keySet()) {
+                    runtimeClassToJar.putIfAbsent(clsName, jar);
+                }
+            }
+        }
+
+        // 3. Read app/module .class bytes once, index moduleIndex in parallel,
+        // and scan them in parallel (merged deterministically).
+        List<byte[]> scanTargetClasses = collectScanTargetClassBytes(getScanTargets().getFiles());
+
+        List<ClassInfo> moduleInfos = scanTargetClasses.parallelStream()
+                .map(CheckAndroidLinkageTask::parseClassInfo)
+                .toList();
+        Map<String, ClassInfo> moduleIndex = new HashMap<>(moduleInfos.size() * 2);
+        for (ClassInfo info : moduleInfos) {
+            moduleIndex.put(info.name, info);
+        }
+
+        List<AppScanResult> perClassResults = scanTargetClasses.parallelStream()
+                .map(bytes -> {
+                    AppScanResult res = new AppScanResult();
+                    int[] count = new int[] { 0 };
+                    scanClass(bytes, desktopandIndex, libraryIndex, moduleIndex, res.gaps, count, res.wrapperTargets);
+                    res.scannedCount = count[0];
+                    return res;
+                })
+                .toList();
+
+        GapMaps appGaps = new GapMaps();
+        int scannedCount = 0;
+        Map<String, Set<String>> wrapperTargets = new TreeMap<>();
+        for (AppScanResult r : perClassResults) {
+            scannedCount += r.scannedCount;
+            appGaps.mergeFrom(r.gaps);
+            for (Map.Entry<String, Set<String>> e : r.wrapperTargets.entrySet()) {
+                wrapperTargets.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+            }
+        }
+
+        // 4. Scan runtime library wrappers up to maxWrapperDepth hops.
+        GapMaps libraryGaps = new GapMaps();
+        int[] wrapperStats = new int[] { 0, 0 };
+        int maxDepth = getMaxWrapperDepth().getOrElse(DEFAULT_MAX_WRAPPER_DEPTH);
+        scanRuntimeWrappers(runtimeJarFiles, runtimeClassToJar, wrapperTargets, desktopandIndex, libraryIndex,
+                moduleIndex, libraryGaps, wrapperStats, maxDepth);
+
+        StringBuilder report = new StringBuilder();
+        report.append("SCANNED_CLASSES=").append(scannedCount).append('\n');
+        report.append("DESKTOPAND_CLASSES=").append(desktopandIndex.size()).append('\n');
+        report.append("MISSING_CLASSES=").append(appGaps.classes.size()).append('\n');
+        appendGaps(report, appGaps.classes, "C");
+        report.append("MISSING_METHODS=").append(appGaps.methods.size()).append('\n');
+        appendGaps(report, appGaps.methods, "M");
+        report.append("MISSING_FIELDS=").append(appGaps.fields.size()).append('\n');
+        appendGaps(report, appGaps.fields, "F");
+        report.append("LIBRARY_WRAPPER_CLASSES=").append(wrapperStats[0]).append('\n');
+        report.append("LIBRARY_WRAPPER_METHODS=").append(wrapperStats[1]).append('\n');
+        report.append("LIBRARY_MISSING_CLASSES=").append(libraryGaps.classes.size()).append('\n');
+        appendGaps(report, libraryGaps.classes, "C");
+        report.append("LIBRARY_MISSING_METHODS=").append(libraryGaps.methods.size()).append('\n');
+        appendGaps(report, libraryGaps.methods, "M");
+        report.append("LIBRARY_MISSING_FIELDS=").append(libraryGaps.fields.size()).append('\n');
+        appendGaps(report, libraryGaps.fields, "F");
+
+        File outFile = getReportFile().get().getAsFile();
+        if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
+        Files.writeString(outFile.toPath(), report.toString(), StandardCharsets.UTF_8);
+
+        int totalGaps = appGaps.total() + libraryGaps.total();
+        if (totalGaps > 0) {
+            String summary = "Android bytecode linkage check failed: "
+                    + appGaps.classes.size() + " missing classes, "
+                    + appGaps.methods.size() + " missing methods, "
+                    + appGaps.fields.size() + " missing fields in app/module bytecode; "
+                    + libraryGaps.classes.size() + " missing classes, "
+                    + libraryGaps.methods.size() + " missing methods, "
+                    + libraryGaps.fields.size() + " missing fields referenced from runtime library wrappers ("
+                    + wrapperStats[1] + " methods in " + wrapperStats[0] + " classes scanned). See "
+                    + outFile.getAbsolutePath() + "\n" + report;
+            throw new GradleException(summary);
+        }
+
+        getLogger().lifecycle(
+                "checkAndroidLinkage: OK ({} app/module classes verified against {} :desktopand classes, {} runtime wrapper methods verified; 0 gaps)",
+                scannedCount, desktopandIndex.size(), wrapperStats[1]);
+    }
+
+    private static String canonicalKey(File f) {
+        try {
+            return f.getCanonicalPath();
+        } catch (IOException e) {
+            return f.getAbsolutePath();
+        }
+    }
+
+    private static List<File> deduplicateJars(Set<File> files, Set<String> excludeCanon) {
+        List<File> jars = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (File f : files) {
+            if (f == null || !f.isFile() || !f.getName().endsWith(".jar")) continue;
+            String key = canonicalKey(f);
+            if (excludeCanon != null && excludeCanon.contains(key)) continue;
+            if (seen.add(key)) jars.add(f);
+        }
+        return jars;
+    }
+
+    private static List<byte[]> collectScanTargetClassBytes(Set<File> targets) throws IOException {
+        List<byte[]> result = new ArrayList<>(16384);
+        for (File target : targets) {
+            if (!target.exists()) continue;
+            if (target.isDirectory()) {
+                List<Path> classPaths = new ArrayList<>();
+                try (Stream<Path> walk = Files.walk(target.toPath())) {
+                    walk.filter(f -> f.toString().endsWith(".class")).forEach(classPaths::add);
+                }
+                List<byte[]> dirBytes = classPaths.parallelStream().map(p -> {
+                    try {
+                        return Files.readAllBytes(p);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("Failed to read " + p, e);
+                    }
+                }).toList();
+                result.addAll(dirBytes);
+            } else if (target.isFile() && target.getName().endsWith(".jar")) {
+                try (JarFile jf = new JarFile(target)) {
+                    Enumeration<JarEntry> entries = jf.entries();
+                    while (entries.hasMoreElements()) {
+                        JarEntry entry = entries.nextElement();
+                        if (!entry.isDirectory() && entry.getName().endsWith(".class")) {
+                            try (InputStream is = jf.getInputStream(entry)) {
+                                result.add(is.readAllBytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void appendGaps(StringBuilder report, Map<String, Set<String>> gaps, String kind) {
+        for (Map.Entry<String, Set<String>> e : gaps.entrySet()) {
+            report.append("  ").append(kind).append(' ').append(e.getKey())
+                    .append(" (callers=").append(e.getValue().size())
+                    .append(", e.g. ").append(e.getValue().iterator().next()).append(")\n");
+        }
+    }
+
+    private static boolean isAndroidFrameworkType(String internalName) {
+        return internalName != null && (
+                internalName.startsWith("android/")
+                        || internalName.startsWith("dalvik/")
+                        || internalName.startsWith("javax/microedition/"));
+    }
+
+    private static void indexInput(File root, Map<String, ClassInfo> index) throws IOException {
+        if (!root.exists()) return;
+        if (root.isDirectory()) {
+            try (Stream<Path> walk = Files.walk(root.toPath())) {
+                for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".class"))::iterator) {
+                    indexClass(Files.readAllBytes(p), index);
+                }
+            }
+        } else if (root.isFile() && root.getName().endsWith(".jar")) {
+            indexJar(root, index, true, true);
+        }
+    }
+
+    private static void indexJar(File jar, Map<String, ClassInfo> index, boolean includeAndroid, boolean overwrite) throws IOException {
+        try (JarFile jf = new JarFile(jar)) {
+            Enumeration<JarEntry> entries = jf.entries();
+            while (entries.hasMoreElements()) {
+                JarEntry entry = entries.nextElement();
+                if (!entry.isDirectory() && entry.getName().endsWith(".class")) {
+                    if (!includeAndroid && isAndroidFrameworkType(entry.getName().substring(0, entry.getName().length() - 6))) {
+                        continue;
+                    }
+                    try (InputStream is = jf.getInputStream(entry)) {
+                        indexClass(is.readAllBytes(), index, overwrite);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void indexClass(byte[] bytes, Map<String, ClassInfo> index) {
+        indexClass(bytes, index, true);
+    }
+
+    private static void indexClass(byte[] bytes, Map<String, ClassInfo> index, boolean overwrite) {
+        ClassInfo info = parseClassInfo(bytes);
+        if (overwrite || !index.containsKey(info.name)) {
+            index.put(info.name, info);
+        }
+    }
+
+    private static ClassInfo parseClassInfo(byte[] bytes) {
+        ClassReader cr = new ClassReader(bytes);
+        ClassInfo info = new ClassInfo();
+        cr.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                info.name = name;
+                info.superName = superName;
+                if (interfaces != null) info.interfaces.addAll(Arrays.asList(interfaces));
+            }
+
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                String key = name + descriptor;
+                info.methods.add(key);
+                if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) == 0) {
+                    info.codeMethods.add(key);
+                }
+                return null;
+            }
+
+            @Override
+            public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                info.fields.add(name + ":" + descriptor);
+                return null;
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return info;
+    }
+
+    private static boolean hasMethod(
+            String owner, String methodKey,
+            Map<String, ClassInfo> desktopandIndex,
+            Map<String, ClassInfo> supportIndex,
+            Set<String> visited) {
+        if (owner == null || !visited.add(owner)) return false;
+        ClassInfo ci = desktopandIndex.get(owner);
+        if (ci == null && !isAndroidFrameworkType(owner)) {
+            ci = supportIndex.get(owner);
+        }
+        if (ci == null) {
+            if (isAndroidFrameworkType(owner)) return false;
+            return jdkHasMethod(owner, methodKey);
+        }
+        if (ci.methods.contains(methodKey)) return true;
+        if (hasMethod(ci.superName, methodKey, desktopandIndex, supportIndex, visited)) return true;
+        for (String iface : ci.interfaces) {
+            if (hasMethod(iface, methodKey, desktopandIndex, supportIndex, visited)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasField(
+            String owner, String fieldKey,
+            Map<String, ClassInfo> desktopandIndex,
+            Map<String, ClassInfo> supportIndex,
+            Set<String> visited) {
+        if (owner == null || !visited.add(owner)) return false;
+        ClassInfo ci = desktopandIndex.get(owner);
+        if (ci == null && !isAndroidFrameworkType(owner)) {
+            ci = supportIndex.get(owner);
+        }
+        if (ci == null) return false;
+        if (ci.fields.contains(fieldKey)) return true;
+        if (hasField(ci.superName, fieldKey, desktopandIndex, supportIndex, visited)) return true;
+        for (String iface : ci.interfaces) {
+            if (hasField(iface, fieldKey, desktopandIndex, supportIndex, visited)) return true;
+        }
+        return false;
+    }
+
+    private static boolean jdkHasMethod(String owner, String methodKey) {
+        try {
+            Class<?> c = Class.forName(owner.replace('/', '.'), false, ClassLoader.getSystemClassLoader());
+            int paren = methodKey.indexOf('(');
+            String name = methodKey.substring(0, paren);
+            String desc = methodKey.substring(paren);
+            if ("<init>".equals(name)) {
+                for (java.lang.reflect.Constructor<?> ctor : c.getDeclaredConstructors()) {
+                    if (Type.getConstructorDescriptor(ctor).equals(desc)) return true;
+                }
+                return false;
+            }
+            for (java.lang.reflect.Method m : c.getMethods()) {
+                if (m.getName().equals(name) && Type.getMethodDescriptor(m).equals(desc)) return true;
+            }
+            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                if (m.getName().equals(name) && Type.getMethodDescriptor(m).equals(desc)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Checks android.* references made by one app/module class and collects
+     * non-android method targets so their library wrapper bodies can be checked.
+     */
+    private static void scanClass(
+            byte[] bytes,
+            Map<String, ClassInfo> desktopandIndex,
+            Map<String, ClassInfo> supportIndex,
+            Map<String, ClassInfo> moduleIndex,
+            GapMaps gaps,
+            int[] scannedCount,
+            Map<String, Set<String>> wrapperTargets) {
+        ClassReader cr = new ClassReader(bytes);
+        String clsName = cr.getClassName();
+        if (clsName.startsWith("android/") || clsName.startsWith("androidx/") || clsName.startsWith("desktopand/")
+                || clsName.startsWith("dalvik/") || clsName.startsWith("javax/microedition/")) {
+            return;
+        }
+        scannedCount[0]++;
+
+        cr.accept(new ClassVisitor(Opcodes.ASM9) {
+            void checkType(String owner) {
+                if (owner == null) return;
+                if (owner.startsWith("[")) {
+                    Type t = Type.getType(owner);
+                    while (t.getSort() == Type.ARRAY) t = t.getElementType();
+                    if (t.getSort() == Type.OBJECT) owner = t.getInternalName();
+                    else return;
+                }
+                if (isAndroidFrameworkType(owner) && !desktopandIndex.containsKey(owner)) {
+                    gaps.classes.computeIfAbsent(owner, k -> new TreeSet<>()).add(clsName);
+                }
+            }
+
+            void checkDesc(String desc) {
+                if (desc == null) return;
+                if (desc.startsWith("(")) {
+                    for (Type arg : Type.getArgumentTypes(desc)) checkTypeObj(arg);
+                    checkTypeObj(Type.getReturnType(desc));
+                } else {
+                    checkTypeObj(Type.getType(desc));
+                }
+            }
+
+            void checkTypeObj(Type t) {
+                while (t.getSort() == Type.ARRAY) t = t.getElementType();
+                if (t.getSort() == Type.OBJECT) checkType(t.getInternalName());
+            }
+
+            void collectLibraryTarget(String owner, String name, String desc, String callerMethod) {
+                if (owner == null || owner.startsWith("[") || isAndroidFrameworkType(owner)) return;
+                String target = resolveLibraryMethodTarget(owner, name, desc, moduleIndex, supportIndex);
+                if (target != null) {
+                    wrapperTargets.computeIfAbsent(target, k -> new TreeSet<>()).add(callerMethod);
+                }
+            }
+
+            @Override
+            public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                checkType(superName);
+                if (interfaces != null) for (String i : interfaces) checkType(i);
+            }
+
+            @Override
+            public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                checkDesc(descriptor);
+                return null;
+            }
+
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                checkDesc(descriptor);
+                String callerMethod = clsName + "." + name + descriptor;
+                return new MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visitTypeInsn(int opcode, String type) {
+                        checkType(type);
+                    }
+
+                    @Override
+                    public void visitLdcInsn(Object value) {
+                        if (value instanceof Type) checkTypeObj((Type) value);
+                    }
+
+                    @Override
+                    public void visitInvokeDynamicInsn(String name, String descriptor, Handle bsm, Object... bsmArgs) {
+                        checkDesc(descriptor);
+                        for (Object arg : bsmArgs) {
+                            if (arg instanceof Handle) {
+                                Handle h = (Handle) arg;
+                                checkType(h.getOwner());
+                                checkDesc(h.getDesc());
+                                if ((h.getTag() >= Opcodes.H_INVOKEVIRTUAL && h.getTag() <= Opcodes.H_INVOKEINTERFACE)
+                                        || h.getTag() == Opcodes.H_NEWINVOKESPECIAL) {
+                                    collectLibraryTarget(h.getOwner(), h.getName(), h.getDesc(), callerMethod);
+                                }
+                            } else if (arg instanceof Type) {
+                                checkTypeObj((Type) arg);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String mname, String mdesc, boolean isInterface) {
+                        checkType(owner);
+                        checkDesc(mdesc);
+                        if (isAndroidFrameworkType(owner) && desktopandIndex.containsKey(owner)) {
+                            String key = mname + mdesc;
+                            if (!hasMethod(owner, key, desktopandIndex, supportIndex, new HashSet<>())) {
+                                gaps.methods.computeIfAbsent(owner + "." + key, k -> new TreeSet<>()).add(callerMethod);
+                            }
+                        } else {
+                            collectLibraryTarget(owner, mname, mdesc, callerMethod);
+                        }
+                    }
+
+                    @Override
+                    public void visitFieldInsn(int opcode, String owner, String fname, String fdesc) {
+                        checkType(owner);
+                        checkDesc(fdesc);
+                        if (isAndroidFrameworkType(owner) && desktopandIndex.containsKey(owner)) {
+                            String key = fname + ":" + fdesc;
+                            if (!hasField(owner, key, desktopandIndex, supportIndex, new HashSet<>())) {
+                                gaps.fields.computeIfAbsent(owner + "." + key, k -> new TreeSet<>()).add(callerMethod);
+                            }
+                        }
+                    }
+                };
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    }
+
+    /**
+     * Resolves a non-android call to the declaring library class method that has
+     * bytecode. Returns {@code owner.name+desc} when the implementation lives in a
+     * runtime library wrapper, or {@code null} when it is app/module code (already
+     * scanned), JDK code, or an abstract/interface declaration (no body to scan).
+     */
+    private static String resolveLibraryMethodTarget(
+            String owner, String name, String desc,
+            Map<String, ClassInfo> moduleIndex,
+            Map<String, ClassInfo> libraryIndex) {
+        if (owner == null || owner.startsWith("[")) return null;
+        String key = name + desc;
+        Deque<String> queue = new ArrayDeque<>();
+        Set<String> visited = new HashSet<>();
+        queue.add(owner);
+        while (!queue.isEmpty()) {
+            String current = queue.poll();
+            if (!visited.add(current)) continue;
+            ClassInfo inModule = moduleIndex.get(current);
+            if (inModule != null) {
+                if (inModule.methods.contains(key)) return null;
+                if (inModule.superName != null) queue.add(inModule.superName);
+                queue.addAll(inModule.interfaces);
+                continue;
+            }
+            ClassInfo lib = libraryIndex.get(current);
+            if (lib != null) {
+                if (lib.methods.contains(key)) {
+                    return lib.codeMethods.contains(key) ? current + "." + key : null;
+                }
+                if (lib.superName != null) queue.add(lib.superName);
+                queue.addAll(lib.interfaces);
+                continue;
+            }
+            if (!isAndroidFrameworkType(current)) {
+                // JDK class (or unknown): nothing to scan.
+                // Do not recurse into JDK hierarchies for targets.
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Follows calls from app/module bytecode into runtime library wrappers up to
+     * {@code maxDepth} hops, checking each reached library method for missing
+     * android.* shim references. App-only missing references were already reported
+     * by {@link #scanClass}; this path reports only findings from runtime library
+     * classes (e.g. AndroidX compat wrappers) that the app can invoke.
+     */
+    private static void scanRuntimeWrappers(
+            List<File> runtimeJars,
+            Map<String, File> runtimeClassToJar,
+            Map<String, Set<String>> initialTargets,
+            Map<String, ClassInfo> desktopandIndex,
+            Map<String, ClassInfo> libraryIndex,
+            Map<String, ClassInfo> moduleIndex,
+            GapMaps libraryGaps,
+            int[] wrapperStats,
+            int maxDepth) throws IOException {
+        if (runtimeJars.isEmpty() || initialTargets.isEmpty() || maxDepth <= 0) return;
+
+        Map<String, Set<String>> pending = new TreeMap<>();
+        for (Map.Entry<String, Set<String>> e : initialTargets.entrySet()) {
+            pending.put(e.getKey(), new TreeSet<>(e.getValue()));
+        }
+        Set<String> scannedTargets = new HashSet<>();
+
+        for (int depth = 0; depth < maxDepth && !pending.isEmpty(); depth++) {
+            // Group pending targets by jar -> owner -> methodKey -> callers.
+            Map<File, Map<String, Map<String, Set<String>>>> byJar = new LinkedHashMap<>();
+            for (Map.Entry<String, Set<String>> e : pending.entrySet()) {
+                String target = e.getKey();
+                int dot = target.indexOf('.');
+                if (dot <= 0) continue;
+                String owner = target.substring(0, dot);
+                String methodKey = target.substring(dot + 1);
+                String classKey = owner + "#" + methodKey;
+                if (scannedTargets.contains(classKey)) continue;
+                scannedTargets.add(classKey);
+                if (moduleIndex.containsKey(owner) || desktopandIndex.containsKey(owner)) continue;
+                File jar = runtimeClassToJar.get(owner);
+                if (jar == null) continue;
+                byJar.computeIfAbsent(jar, k -> new TreeMap<>())
+                        .computeIfAbsent(owner, k -> new TreeMap<>())
+                        .put(methodKey, e.getValue());
+            }
+            if (byJar.isEmpty()) break;
+
+            List<Map.Entry<File, Map<String, Map<String, Set<String>>>>> jarWork = new ArrayList<>(byJar.entrySet());
+            List<WrapperJarScanResult> jarResults = jarWork.parallelStream().map(entry -> {
+                File jar = entry.getKey();
+                Map<String, Map<String, Set<String>>> targetsInJar = entry.getValue();
+                WrapperJarScanResult res = new WrapperJarScanResult();
+                int[] localStats = new int[] { 0, 0 };
+                try (JarFile jf = new JarFile(jar)) {
+                    for (Map.Entry<String, Map<String, Set<String>>> clsEntry : targetsInJar.entrySet()) {
+                        String internalName = clsEntry.getKey();
+                        JarEntry je = jf.getJarEntry(internalName + ".class");
+                        if (je == null || je.isDirectory()) continue;
+                        byte[] bytes;
+                        try (InputStream is = jf.getInputStream(je)) {
+                            bytes = is.readAllBytes();
+                        }
+                        scanLibraryWrapperClass(bytes, internalName, clsEntry.getValue(), desktopandIndex,
+                                libraryIndex, moduleIndex, res.gaps, localStats, res.nextTargets);
+                    }
+                } catch (IOException ex) {
+                    throw new UncheckedIOException("Failed to scan wrapper jar " + jar, ex);
+                }
+                res.wrapperClasses = localStats[0];
+                res.wrapperMethods = localStats[1];
+                return res;
+            }).toList();
+
+            Map<String, Set<String>> next = new TreeMap<>();
+            for (WrapperJarScanResult r : jarResults) {
+                wrapperStats[0] += r.wrapperClasses;
+                wrapperStats[1] += r.wrapperMethods;
+                libraryGaps.mergeFrom(r.gaps);
+                for (Map.Entry<String, Set<String>> e : r.nextTargets.entrySet()) {
+                    next.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).addAll(e.getValue());
+                }
+            }
+            pending = next;
+        }
+    }
+
+    private static void scanLibraryWrapperClass(
+            byte[] bytes,
+            String expectedInternalName,
+            Map<String, Set<String>> targetMethods,
+            Map<String, ClassInfo> desktopandIndex,
+            Map<String, ClassInfo> libraryIndex,
+            Map<String, ClassInfo> moduleIndex,
+            GapMaps gaps,
+            int[] wrapperStats,
+            Map<String, Set<String>> nextTargets) {
+        ClassReader cr = new ClassReader(bytes);
+        String clsName = cr.getClassName();
+        if (!clsName.equals(expectedInternalName)) return;
+        if (clsName.startsWith("android/") || clsName.startsWith("desktopand/")) return;
+
+        boolean[] classCounted = new boolean[] { false };
+        cr.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                // Class must resolve its supertype/interfaces when loaded.
+                checkAndroidType(superName, clsName, gaps.classes, desktopandIndex);
+                if (interfaces != null) {
+                    for (String i : interfaces) checkAndroidType(i, clsName, gaps.classes, desktopandIndex);
+                }
+            }
+
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                String methodKey = name + descriptor;
+                Set<String> appCallers = targetMethods.get(methodKey);
+                if (appCallers == null) return null;
+                if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) return null;
+                if (!classCounted[0]) {
+                    classCounted[0] = true;
+                    wrapperStats[0]++;
+                }
+                wrapperStats[1]++;
+                String firstAppCaller = appCallers.isEmpty() ? "<unknown>" : appCallers.iterator().next();
+                String callerLabel = clsName + "." + methodKey + " <- " + firstAppCaller;
+
+                checkAndroidDescriptor(descriptor, callerLabel, gaps.classes, desktopandIndex);
+
+                return new MethodVisitor(Opcodes.ASM9) {
+                    void checkType(String owner) {
+                        checkAndroidType(owner, callerLabel, gaps.classes, desktopandIndex);
+                    }
+
+                    void checkDesc(String desc) {
+                        checkAndroidDescriptor(desc, callerLabel, gaps.classes, desktopandIndex);
+                    }
+
+                    void checkTypeObj(Type t) {
+                        while (t.getSort() == Type.ARRAY) t = t.getElementType();
+                        if (t.getSort() == Type.OBJECT) checkType(t.getInternalName());
+                    }
+
+                    void collectTarget(String owner, String mname, String mdesc) {
+                        if (owner == null || owner.startsWith("[") || isAndroidFrameworkType(owner)) return;
+                        String target = resolveLibraryMethodTarget(owner, mname, mdesc, moduleIndex, libraryIndex);
+                        if (target == null) return;
+                        nextTargets.computeIfAbsent(target, k -> new TreeSet<>()).addAll(appCallers);
+                    }
+
+                    @Override
+                    public void visitTypeInsn(int opcode, String type) {
+                        checkType(type);
+                    }
+
+                    @Override
+                    public void visitLdcInsn(Object value) {
+                        if (value instanceof Type) checkTypeObj((Type) value);
+                    }
+
+                    @Override
+                    public void visitInvokeDynamicInsn(String name, String desc, Handle bsm, Object... bsmArgs) {
+                        checkDesc(desc);
+                        for (Object arg : bsmArgs) {
+                            if (arg instanceof Handle) {
+                                Handle h = (Handle) arg;
+                                checkType(h.getOwner());
+                                checkDesc(h.getDesc());
+                                if ((h.getTag() >= Opcodes.H_INVOKEVIRTUAL && h.getTag() <= Opcodes.H_INVOKEINTERFACE)
+                                        || h.getTag() == Opcodes.H_NEWINVOKESPECIAL) {
+                                    collectTarget(h.getOwner(), h.getName(), h.getDesc());
+                                }
+                            } else if (arg instanceof Type) {
+                                checkTypeObj((Type) arg);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String mname, String mdesc, boolean isInterface) {
+                        checkType(owner);
+                        checkDesc(mdesc);
+                        if (isAndroidFrameworkType(owner)) {
+                            if (desktopandIndex.containsKey(owner)) {
+                                String key = mname + mdesc;
+                                if (!hasMethod(owner, key, desktopandIndex, libraryIndex, new HashSet<>())) {
+                                    gaps.methods.computeIfAbsent(owner + "." + key, k -> new TreeSet<>())
+                                            .add(callerLabel);
+                                }
+                            }
+                        } else {
+                            collectTarget(owner, mname, mdesc);
+                        }
+                    }
+
+                    @Override
+                    public void visitFieldInsn(int opcode, String owner, String fname, String fdesc) {
+                        checkType(owner);
+                        checkDesc(fdesc);
+                        if (isAndroidFrameworkType(owner) && desktopandIndex.containsKey(owner)) {
+                            String key = fname + ":" + fdesc;
+                            if (!hasField(owner, key, desktopandIndex, libraryIndex, new HashSet<>())) {
+                                gaps.fields.computeIfAbsent(owner + "." + key, k -> new TreeSet<>())
+                                        .add(callerLabel);
+                            }
+                        }
+                    }
+                };
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    }
+
+    private static void checkAndroidType(
+            String owner, String caller, Map<String, Set<String>> missingClasses,
+            Map<String, ClassInfo> desktopandIndex) {
+        if (owner == null) return;
+        if (owner.startsWith("[")) {
+            Type t = Type.getType(owner);
+            while (t.getSort() == Type.ARRAY) t = t.getElementType();
+            if (t.getSort() != Type.OBJECT) return;
+            owner = t.getInternalName();
+        }
+        if (isAndroidFrameworkType(owner) && !desktopandIndex.containsKey(owner)) {
+            missingClasses.computeIfAbsent(owner, k -> new TreeSet<>()).add(caller);
+        }
+    }
+
+    private static void checkAndroidDescriptor(
+            String desc, String caller, Map<String, Set<String>> missingClasses,
+            Map<String, ClassInfo> desktopandIndex) {
+        if (desc == null) return;
+        if (desc.startsWith("(")) {
+            for (Type arg : Type.getArgumentTypes(desc)) {
+                Type t = arg;
+                while (t.getSort() == Type.ARRAY) t = t.getElementType();
+                if (t.getSort() == Type.OBJECT) checkAndroidType(t.getInternalName(), caller, missingClasses, desktopandIndex);
+            }
+            Type ret = Type.getReturnType(desc);
+            while (ret.getSort() == Type.ARRAY) ret = ret.getElementType();
+            if (ret.getSort() == Type.OBJECT) checkAndroidType(ret.getInternalName(), caller, missingClasses, desktopandIndex);
+        } else {
+            Type t = Type.getType(desc);
+            while (t.getSort() == Type.ARRAY) t = t.getElementType();
+            if (t.getSort() == Type.OBJECT) checkAndroidType(t.getInternalName(), caller, missingClasses, desktopandIndex);
+        }
+    }
+}

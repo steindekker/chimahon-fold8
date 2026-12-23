@@ -96,7 +96,12 @@ object HostAcceleratorClient {
 
     fun isX86Environment(): Boolean {
         val primary = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
-        return primary == "x86_64" || primary == "x86"
+        if (primary == "x86_64" || primary == "x86") return true
+        // Native Desktop JVM (Linux/Windows/macOS): always allow probing localhost host GPU daemon.
+        val vmName = System.getProperty("java.vm.name").orEmpty()
+        val isAndroidRuntime = vmName.contains("Dalvik", ignoreCase = true) ||
+            System.getProperty("java.vendor").orEmpty().contains("Android", ignoreCase = true)
+        return !isAndroidRuntime
     }
 
     fun capabilities(forceRefresh: Boolean = false): Capabilities? {

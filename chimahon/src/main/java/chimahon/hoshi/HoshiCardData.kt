@@ -66,8 +66,8 @@ sealed interface HoshiCardInstallState {
  */
 class HoshiCardData(
     context: Context,
-    val catalogUrl: String = BuildConfig.HOSHI_SETUP_URL,
-    token: String = BuildConfig.HOSHI_SETUP_TOKEN,
+    val catalogUrl: String = resolveSetupConfig(BuildConfig.HOSHI_SETUP_URL, "HOSHI_SETUP_URL", "setup-url"),
+    token: String = resolveSetupConfig(BuildConfig.HOSHI_SETUP_TOKEN, "HOSHI_SETUP_TOKEN", "setup-token"),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     val sharedClient: HoshiSharedDataClient = HoshiSharedDataClient(context),
 ) {
@@ -180,6 +180,21 @@ class HoshiCardData(
 
     companion object {
         private const val TAG = "HoshiCardData"
+
+        /**
+         * Resolves setup server config: prefers the build-time [BuildConfig] value, and when blank
+         * (e.g. local desktop dev builds before credentials are placed) falls back to environment
+         * variables (`HOSHI_SETUP_URL` / `HOSHI_SETUP_TOKEN`) or `~/.config/hoshi-reader/`.
+         */
+        internal fun resolveSetupConfig(buildConfigValue: String, envName: String, fileName: String): String {
+            buildConfigValue.trim().takeIf { it.isNotEmpty() }?.let { return it }
+            System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            return runCatching {
+                val home = System.getProperty("user.home")?.takeIf { it.isNotBlank() } ?: return@runCatching ""
+                val file = File(File(File(home, ".config"), "hoshi-reader"), fileName)
+                if (file.isFile) file.readText().trim() else ""
+            }.getOrDefault("")
+        }
 
         /** Dictionary fallbacks and the plain sentence only, for when no data holder is registered. */
         val OfflineEnricher: CardEnricher =

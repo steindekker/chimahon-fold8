@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -188,10 +190,16 @@ object HoshiOmakaseScreen : Screen {
                 }
             },
         ) { paddingValues ->
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(paddingValues)
+                    .padding(paddingValues),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,10 +271,14 @@ object HoshiOmakaseScreen : Screen {
                     onCheckedChange = { includeAnki = it },
                     showCheckbox = !hasStarted,
                     state = stepStates[OmakaseStep.ANKI] ?: OmakaseStepState.Idle,
-                    onClick = if (hasStarted && stepStates[OmakaseStep.ANKI] is OmakaseStepState.Skipped && targetAnkiApp != null) {
-                        {
-                            pendingRunAfterPermission = false
-                            ankiPermissionLauncher.launch(targetAnkiApp.readWritePermission)
+                    onClick = if (hasStarted && stepStates[OmakaseStep.ANKI] is OmakaseStepState.Skipped) {
+                        if (targetAnkiApp != null) {
+                            {
+                                pendingRunAfterPermission = false
+                                ankiPermissionLauncher.launch(targetAnkiApp.readWritePermission)
+                            }
+                        } else {
+                            { HoshiOmakaseSetup.retryAnkiConfig(context) }
                         }
                     } else {
                         null
@@ -283,6 +295,7 @@ object HoshiOmakaseScreen : Screen {
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
+            }
             }
         }
     }

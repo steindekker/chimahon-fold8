@@ -2844,7 +2844,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     val available = bridge.isAvailable()
                                     if (!available) {
                                         context.toast(
-                                            if (isAnkiConnectExplicit) {
+                                            if (isAnkiConnectActive) {
                                                 MR.strings.pref_anki_connect_unreachable
                                             } else {
                                                 MR.strings.pref_anki_no_ankidroid

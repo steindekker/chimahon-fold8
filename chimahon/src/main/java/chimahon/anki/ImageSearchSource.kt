@@ -81,6 +81,11 @@ class BingImageSearchSource(private val appContext: Context) : ImageSearchSource
     @SuppressLint("SetJavaScriptEnabled")
     override suspend fun candidates(term: String, limit: Int): List<ImageCandidate> {
         if (term.isBlank()) return emptyList()
+        val encoded = URLEncoder.encode(term, "UTF-8")
+        val url = BING_SEARCH_URL + encoded
+        // Fast direct HTML scrape works natively on Desktop (no WebView) and avoids WebView startup on mobile.
+        val direct = fetchViaHttp(url, limit)
+        if (direct.isNotEmpty()) return direct
         return runCatching {
             withContext(Dispatchers.Main) {
                 val webView = WebView(appContext.applicationContext)
@@ -94,7 +99,7 @@ class BingImageSearchSource(private val appContext: Context) : ImageSearchSource
                     }
                     CookieManager.getInstance()
                         .setCookie("https://www.bing.com", "SRCHHPGUSR=ADLT=OFF; domain=.bing.com; path=/")
-                    webView.loadUrl(BING_SEARCH_URL + URLEncoder.encode(term, "UTF-8"))
+                    webView.loadUrl(url)
 
                     // Poll the JS-built grid until a healthy batch or the deadline; return
                     // whatever we have at the deadline (partial results beat nothing).
@@ -113,6 +118,23 @@ class BingImageSearchSource(private val appContext: Context) : ImageSearchSource
             }
         }.getOrNull() ?: emptyList()
     }
+
+    /** Direct SSR HTML scrape fallback (used on desktop where there is no embedded WebView). */
+    private suspend fun fetchViaHttp(url: String, limit: Int): List<ImageCandidate> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val doc = org.jsoup.Jsoup.connect(url)
+                    .userAgent(DESKTOP_USER_AGENT)
+                    .header("Cookie", "SRCHHPGUSR=ADLT=OFF")
+                    .header("Accept-Language", "ja,en-US;q=0.9,en;q=0.8")
+                    .timeout(IMAGE_SEARCH_TIMEOUT_MS.toInt())
+                    .get()
+                val attrs = doc.select("a.iusc").mapNotNull { el ->
+                    el.attr("m").takeIf { it.isNotBlank() }
+                }
+                parseIusc(attrs).take(limit)
+            }.getOrDefault(emptyList())
+        }
 
     private suspend fun scrapeMAttrs(webView: WebView): List<String> =
         withTimeoutOrNull(2_000) {

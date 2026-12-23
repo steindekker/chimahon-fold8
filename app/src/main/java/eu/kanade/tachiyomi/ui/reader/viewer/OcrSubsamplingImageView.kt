@@ -731,6 +731,31 @@ class OcrSubsamplingImageView(
         return isReady && scale > minScale * 1.02f
     }
 
+    /** Smoothly resets zoom back to fit-to-screen ([minScale]) centered on the image. */
+    fun resetZoomSmooth(): Boolean {
+        if (!isReady || width <= 0 || height <= 0) return false
+        stopCursorPan()
+        wheelZoomTargetScale = Float.NaN
+        cursorPanHoldAfterZoom = false
+        val targetCenter = PointF(sWidth / 2f, sHeight / 2f)
+        val anim = animateScaleAndCenter(minScale, targetCenter)
+        if (anim != null) {
+            anim.withDuration(WHEEL_ZOOM_ANIM_DURATION_MS)
+                .withEasing(EASE_OUT_QUAD)
+                .withInterruptible(true)
+                .start()
+        } else {
+            setScaleAndCenter(minScale, targetCenter)
+        }
+        return true
+    }
+
+    /** Smoothly zooms in (>0) or out (<0) centered on the viewport for keyboard shortcuts. */
+    fun zoomByStep(steps: Float): Boolean {
+        if (!isReady || width <= 0 || height <= 0 || steps == 0f) return false
+        return zoomByWheel(steps, width / 2f, height / 2f)
+    }
+
     private var wheelZoomAnchorSrcX: Float = Float.NaN
     private var wheelZoomAnchorSrcY: Float = Float.NaN
     private var wheelZoomAnchorViewX: Float = Float.NaN

@@ -159,6 +159,12 @@ private data class RecursivePopupRequest(
 class OcrPopupDesktopController {
     /** Triggers Anki card creation for the currently displayed entry. Returns true if handled. */
     var mineCurrentEntry: (() -> Boolean)? = null
+    /** Plays/replays word audio for the currently displayed entry. Returns true if handled. */
+    var playCurrentAudio: (() -> Boolean)? = null
+    /** Opens the currently displayed entry in Anki if already mined. Returns true if handled. */
+    var openCurrentInAnki: (() -> Boolean)? = null
+    /** True when a modal sheet with text input (MineWithOptions) is open. */
+    var hasModalSheet: (() -> Boolean)? = null
     /** Dismisses the topmost active popup layer (mine sheet -> recursive child -> root). */
     var dismissTopmost: (() -> Boolean)? = null
     /** Current screen-space bounds of the visible popup card (matching MotionEvent.rawX/rawY). */
@@ -169,6 +175,11 @@ class OcrPopupDesktopController {
     fun containsScreenPoint(rawX: Float, rawY: Float): Boolean {
         if (childController?.containsScreenPoint(rawX, rawY) == true) return true
         return popupScreenBounds?.contains(rawX, rawY) == true
+    }
+
+    fun isModalSheetOpen(): Boolean {
+        if (childController?.isModalSheetOpen() == true) return true
+        return hasModalSheet?.invoke() == true
     }
 }
 
@@ -1171,6 +1182,32 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     }
 
     val childDesktopController = remember { OcrPopupDesktopController() }
+    fun currentVisibleResultIndex(): Int {
+        var targetIndex = 0
+        if (historyScrollState != null) {
+            val info = historyScrollState.layoutInfo
+            if (info.visibleItemsInfo.isNotEmpty()) {
+                var currentItemIdx = info.visibleItemsInfo.first().index
+                var closest = Int.MAX_VALUE
+                for (item in info.visibleItemsInfo) {
+                    val dist = kotlin.math.abs(item.offset)
+                    if (dist < closest) {
+                        closest = dist
+                        currentItemIdx = item.index
+                    }
+                }
+                val plan = currentFrame?.planSlot?.current()?.ready()
+                    ?: currentFrame?.planSlot?.partial?.value
+                val cardResultIdx = plan?.nativeCards?.getOrNull(currentItemIdx)?.card?.resultIndex
+                targetIndex = when {
+                    cardResultIdx != null && cardResultIdx in results.indices -> cardResultIdx
+                    currentItemIdx in results.indices -> currentItemIdx
+                    else -> 0
+                }
+            }
+        }
+        return targetIndex
+    }
     val mineCurrentEntryAction = rememberUpdatedState {
         if (!visible || pendingMineOptions != null) {
             false
@@ -1182,31 +1219,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         } else if (results.isEmpty()) {
             false
         } else {
-            var targetIndex = 0
-            if (historyScrollState != null) {
-                val info = historyScrollState.layoutInfo
-                if (info.visibleItemsInfo.isNotEmpty()) {
-                    var currentItemIdx = info.visibleItemsInfo.first().index
-                    var closest = Int.MAX_VALUE
-                    for (item in info.visibleItemsInfo) {
-                        val dist = kotlin.math.abs(item.offset)
-                        if (dist < closest) {
-                            closest = dist
-                            currentItemIdx = item.index
-                        }
-                    }
-                    val plan = currentFrame?.planSlot?.current()?.ready()
-                        ?: currentFrame?.planSlot?.partial?.value
-                    val cardResultIdx = plan?.nativeCards?.getOrNull(currentItemIdx)?.card?.resultIndex
-                    targetIndex = when {
-                        cardResultIdx != null && cardResultIdx in results.indices -> cardResultIdx
-                        currentItemIdx in results.indices -> currentItemIdx
-                        else -> 0
-                    }
-                }
-            }
             performAnkiLookup(
-                index = targetIndex,
+                index = currentVisibleResultIndex(),
                 glossaryIndex = null,
                 selectedDict = null,
                 popupSelection = null,
@@ -1214,6 +1228,55 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             )
             true
         }
+    }
+    val playCurrentAudioAction = rememberUpdatedState {
+        if (!visible || pendingMineOptions != null) {
+            false
+        } else if (childPopupRequest != null) {
+            childDesktopController.playCurrentAudio?.invoke() == true
+        } else {
+            val entry = results.getOrNull(currentVisibleResultIndex()) ?: return@rememberUpdatedState false
+            val term = entry.term.expression
+            val reading = entry.term.reading.ifBlank { term }
+            miningScope.launch {
+                val url = eu.kanade.tachiyomi.ui.dictionary.compose.WordAudioPlayer.findAudio(term, reading)
+                if (url != null) {
+                    eu.kanade.tachiyomi.ui.dictionary.compose.WordAudioPlayer.playUrl(url)
+                } else {
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        context.toast("No audio for $term")
+                    }
+                }
+            }
+            true
+        }
+    }
+    val openCurrentInAnkiAction = rememberUpdatedState {
+        if (!visible || pendingMineOptions != null) {
+            false
+        } else if (childPopupRequest != null) {
+            childDesktopController.openCurrentInAnki?.invoke() == true
+        } else if (!ankiEnabled || results.isEmpty()) {
+            false
+        } else {
+            val targetIndex = currentVisibleResultIndex()
+            val entry = results.getOrNull(targetIndex) ?: return@rememberUpdatedState false
+            if (entry.term.expression in existingExpressions) {
+                performAnkiLookup(
+                    index = targetIndex,
+                    glossaryIndex = null,
+                    selectedDict = null,
+                    popupSelection = null,
+                    forceOpen = true,
+                )
+            } else {
+                context.toast("Not in Anki yet (press A to mine)")
+            }
+            true
+        }
+    }
+    val hasModalSheetAction = rememberUpdatedState {
+        pendingMineOptions != null
     }
     val dismissTopmostAction = rememberUpdatedState {
         when {
@@ -1238,12 +1301,18 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     androidx.compose.runtime.DisposableEffect(desktopController) {
         if (desktopController != null) {
             desktopController.mineCurrentEntry = { mineCurrentEntryAction.value() }
+            desktopController.playCurrentAudio = { playCurrentAudioAction.value() }
+            desktopController.openCurrentInAnki = { openCurrentInAnkiAction.value() }
+            desktopController.hasModalSheet = { hasModalSheetAction.value() }
             desktopController.dismissTopmost = { dismissTopmostAction.value() }
             desktopController.childController = childDesktopController
         }
         onDispose {
             if (desktopController != null) {
                 desktopController.mineCurrentEntry = null
+                desktopController.playCurrentAudio = null
+                desktopController.openCurrentInAnki = null
+                desktopController.hasModalSheet = null
                 desktopController.dismissTopmost = null
                 desktopController.popupScreenBounds = null
                 desktopController.childController = null
