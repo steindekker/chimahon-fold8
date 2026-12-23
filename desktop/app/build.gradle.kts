@@ -972,14 +972,14 @@ val generateLaunchScripts by tasks.registering {
         set "DIR=%~dp0"
         set "PATH=%DIR%native;%PATH%"
         if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
-        "%JAVA%" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
+        "%JAVA%" -Xmx2g -XX:MaxGCPauseMillis=10 --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val shContent = listOf(
         "#!/bin/sh",
         "DIR=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"",
         "if [ -n \"\${WAYLAND_DISPLAY:-}\" ] && [ -z \"\${_JAVA_AWT_WM_NONREPARENTING:-}\" ]; then export _JAVA_AWT_WM_NONREPARENTING=1; fi",
         "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
-        "exec \"\$JAVA\" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
+        "exec \"\$JAVA\" -Xmx2g -XX:MaxGCPauseMillis=10 --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
         "",
     ).joinToString("\n")
     val readmeContent = "Chimahon Desktop\n" +

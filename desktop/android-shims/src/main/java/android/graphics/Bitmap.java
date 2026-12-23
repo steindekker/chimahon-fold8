@@ -113,7 +113,10 @@ public class Bitmap {
     /** Takes direct ownership of an already-allocated Skia bitmap without cloning. */
     public static Bitmap fromSkiaBitmapOwned(org.jetbrains.skia.Bitmap skiaBitmap) {
         skiaBitmap.setImmutable();
-        return new Bitmap(skiaBitmap, Config.ARGB_8888);
+        Bitmap bmp = new Bitmap(skiaBitmap, Config.ARGB_8888);
+        // Pre-build immutable SkImage on the decoder thread so UI-thread onDraw() is zero-copy.
+        bmp.retainedSkiaImage();
+        return bmp;
     }
 
     /** Fresh Skia image view over this bitmap's pixels. Caller owns and must close it. */
@@ -390,32 +393,69 @@ public class Bitmap {
     }
 
     public void copyPixelsFromBuffer(java.nio.ByteBuffer src) {
-        int[] all = new int[width * height];
-        for (int i = 0; i < all.length; i++) {
-            // Android ARGB_8888 buffer byte order is R, G, B, A.
-            int r = src.get() & 0xff;
-            int g = src.get() & 0xff;
-            int b = src.get() & 0xff;
-            int a = src.get() & 0xff;
-            all[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        int expected = width * height * 4;
+        if (src == null || expected <= 0 || src.remaining() < expected) return;
+        byte[] rgba;
+        if (src.hasArray() && src.arrayOffset() == 0 && src.position() == 0 && src.array().length == expected) {
+            rgba = src.array();
+            src.position(expected);
+        } else {
+            rgba = new byte[expected];
+            src.get(rgba);
         }
-        writePixels(all);
+        invalidateCachedImage();
+        org.jetbrains.skia.ImageInfo srcInfo = new org.jetbrains.skia.ImageInfo(
+                width, height,
+                org.jetbrains.skia.ColorType.RGBA_8888,
+                org.jetbrains.skia.ColorAlphaType.UNPREMUL);
+        org.jetbrains.skia.Image img = org.jetbrains.skia.Image.Companion.makeRaster(srcInfo, rgba, width * 4);
+        try {
+            img.readPixels(skBitmap, 0, 0);
+        } finally {
+            img.close();
+        }
     }
 
     public Bitmap copy(Config config, boolean isMutable) {
         org.jetbrains.skia.Bitmap clone = skBitmap.makeClone();
         if (!isMutable) clone.setImmutable();
-        return new Bitmap(clone, config != null ? config : this.config);
+        Bitmap out = new Bitmap(clone, config != null ? config : this.config);
+        if (!isMutable) {
+            // Pre-build immutable SkImage on the caller thread (typically IO) so the
+            // first UI-thread drawBitmap has zero image-wrapping overhead.
+            out.retainedSkiaImage();
+        }
+        return out;
     }
 
     public boolean compress(CompressFormat format, int quality, OutputStream stream) {
+        if (stream == null || recycled) return false;
         try {
+            org.jetbrains.skia.Image img = retainedSkiaImage();
+            if (img != null) {
+                org.jetbrains.skia.EncodedImageFormat skFmt = format == CompressFormat.JPEG
+                        ? org.jetbrains.skia.EncodedImageFormat.JPEG
+                        : (format == CompressFormat.WEBP || format == CompressFormat.WEBP_LOSSY || format == CompressFormat.WEBP_LOSSLESS)
+                                ? org.jetbrains.skia.EncodedImageFormat.WEBP
+                                : org.jetbrains.skia.EncodedImageFormat.PNG;
+                int q = format == CompressFormat.WEBP_LOSSLESS ? 100 : Math.max(0, Math.min(100, quality));
+                org.jetbrains.skia.Data encoded = img.encodeToData(skFmt, q, 6);
+                if (encoded != null) {
+                    try {
+                        stream.write(encoded.getBytes());
+                        stream.flush();
+                        return true;
+                    } finally {
+                        encoded.close();
+                    }
+                }
+            }
             String fmt = format == CompressFormat.JPEG ? "jpg"
                     : (format == CompressFormat.WEBP || format == CompressFormat.WEBP_LOSSY || format == CompressFormat.WEBP_LOSSLESS) ? "webp"
                     : "png";
-            BufferedImage img = image();
-            if (!ImageIO.write(img, fmt, stream)) {
-                ImageIO.write(img, "png", stream);
+            BufferedImage buffered = image();
+            if (!ImageIO.write(buffered, fmt, stream)) {
+                ImageIO.write(buffered, "png", stream);
             }
             stream.flush();
             return true;

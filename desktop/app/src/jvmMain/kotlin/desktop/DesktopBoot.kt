@@ -37,7 +37,12 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     try {
         if (!logcat.LogcatLogger.isInstalled) {
             logcat.LogcatLogger.install()
-            logcat.LogcatLogger.loggers += logcat.AndroidLogcatLogger(logcat.LogPriority.VERBOSE)
+            val minPriority = if (System.getenv("CHIMAHON_VERBOSE") == "1") {
+                logcat.LogPriority.VERBOSE
+            } else {
+                logcat.LogPriority.INFO
+            }
+            logcat.LogcatLogger.loggers += logcat.AndroidLogcatLogger(minPriority)
         }
     } catch (t: Throwable) {
         System.err.println("[desktop] logcat logger install failed: $t")

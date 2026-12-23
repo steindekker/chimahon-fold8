@@ -454,9 +454,23 @@ public class RecyclerView extends ViewGroup {
     }
 
     void smoothScrollInternal(int dx, int dy) {
-        if (mScroller == null) mScroller = new Scroller(getContext());
+        if (mScroller == null) {
+            mScroller = new Scroller(getContext(), t -> {
+                float f = t - 1.0f;
+                return f * f * f * f * f + 1.0f;
+            });
+        }
         removeCallbacks(mFlingTick);
-        mScroller.startScroll(getScrollX(), getScrollY(), dx, dy, 260);
+        int targetDx = dx;
+        int targetDy = dy;
+        int duration = 180;
+        if (!mScroller.isFinished() && mScrollState == SCROLL_STATE_SETTLING) {
+            // Chain rapid wheel/smooth scroll deltas onto the in-flight target for fluid momentum.
+            targetDx = (mScroller.getFinalX() - getScrollX()) + dx;
+            targetDy = (mScroller.getFinalY() - getScrollY()) + dy;
+            duration = 140;
+        }
+        mScroller.startScroll(getScrollX(), getScrollY(), targetDx, targetDy, duration);
         setScrollState(SCROLL_STATE_SETTLING);
         invalidate();
     }

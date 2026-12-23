@@ -567,10 +567,11 @@ public class DirectionalViewPager extends ViewGroup {
                 if (mIsBeingDragged) {
                     float x = ev.getX(), y = ev.getY();
                     int scrollX = getScrollX(), scrollY = getScrollY();
-                    int deltaX = (int) (mLastMotionX - x);
-                    int deltaY = (int) (mLastMotionY - y);
-                    mLastMotionX = x;
-                    mLastMotionY = y;
+                    int deltaX = Math.round(mLastMotionX - x);
+                    int deltaY = Math.round(mLastMotionY - y);
+                    // Retain subpixel remainder so high-polling-rate mice never drop small drags.
+                    mLastMotionX -= deltaX;
+                    mLastMotionY -= deltaY;
                     if (mIsHorizontal) scrollTo(clampScrollX(scrollX + deltaX), 0);
                     else scrollTo(0, clampScrollY(scrollY + deltaY));
                     if (mVelocityTracker != null) mVelocityTracker.addMovement(ev);
@@ -712,6 +713,7 @@ public class DirectionalViewPager extends ViewGroup {
 
     @Override
     protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
     }
 
     @Override

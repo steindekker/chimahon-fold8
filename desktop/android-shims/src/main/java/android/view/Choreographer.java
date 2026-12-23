@@ -61,6 +61,17 @@ public final class Choreographer {
                 hasPending = !INSTANCE.pumpedCallbacks.isEmpty();
             }
             if (hasPending) wake.run();
+        } else {
+            // Drain any remaining pumped callbacks onto the fallback scheduler so nothing stalls.
+            List<FrameCallback> stranded;
+            synchronized (INSTANCE.pumpedCallbacks) {
+                if (INSTANCE.pumpedCallbacks.isEmpty()) return;
+                stranded = new ArrayList<>(INSTANCE.pumpedCallbacks);
+                INSTANCE.pumpedCallbacks.clear();
+            }
+            for (FrameCallback cb : stranded) {
+                INSTANCE.postFrameCallback(cb);
+            }
         }
     }
 

@@ -122,7 +122,12 @@ import javax.swing.JFileChooser
  * `ReaderActivity` leaf and the Android-view embedding surface.
  */
 @Composable
-fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {}) {
+fun DesktopReaderScreen(
+    mangaId: Long,
+    chapterId: Long,
+    onBack: () -> Unit = {},
+    onToggleFullscreen: () -> Unit = {},
+) {
     val vm = remember { ReaderViewModel(androidx.lifecycle.SavedStateHandle()) }
     val state by vm.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -342,7 +347,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     }
                 }
                 ocrRegionSelecting = false
-                frameTick++
+                requestFrame()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -360,7 +365,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             is PagerViewer -> viewer.setOcrEnabled(enabled)
             is WebtoonViewer -> viewer.setOcrEnabled(enabled)
         }
-        frameTick++
+        requestFrame()
         context.toast(if (enabled) MR.strings.action_enable_ocr else MR.strings.action_disable_ocr)
     }
 
@@ -376,7 +381,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 viewer.setOcrEnabled(true)
             }
         }
-        frameTick++
+        requestFrame()
     }
 
     fun bindViewerOcrCallbacks(viewer: Viewer) {
@@ -432,7 +437,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         is WebtoonViewer -> viewer.refineActiveOcrBlock(charCount)
                         else -> null
                     }
-                    frameTick++
+                    requestFrame()
                     matched
                 }
                 if (rect != null) {
@@ -491,7 +496,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     if (ocrPopupDesktopController.dismissTopmost?.invoke() != true) {
                         ocrPopupVisible = false
                         clearActiveOcrBlock()
-                        frameTick++
+                        requestFrame()
                     }
                     true
                 }
@@ -505,6 +510,14 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 }
                 ocrPopupVisible && (key == Key.DirectionDown || key == Key.PageDown) -> {
                     ocrNativeNavigate?.invoke(1)
+                    true
+                }
+                state.dialog == null && (key == Key.F || key == Key.F11) -> {
+                    onToggleFullscreen()
+                    true
+                }
+                state.dialog == null && key == Key.M -> {
+                    activity.toggleMenu()
                     true
                 }
                 state.dialog == null && key == Key.O -> {
@@ -603,7 +616,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             }
             viewerContainer.addView(newViewer.getView())
             host.relayout()
-            frameTick++
+            requestFrame()
         }
         onDispose { }
     }
@@ -620,11 +633,11 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         vm.state.value.viewerChapters?.let { chapters ->
                             currentViewer?.setChapters(chapters)
                             host.relayout()
-                            frameTick++
+                            requestFrame()
                         }
                     }
                 }
-                is ReaderViewModel.Event.PageChanged -> frameTick++
+                is ReaderViewModel.Event.PageChanged -> requestFrame()
                 is ReaderViewModel.Event.SavedImage -> when (val result = event.result) {
                     is ReaderViewModel.SaveImageResult.Success -> context.toast(MR.strings.picture_saved)
                     is ReaderViewModel.SaveImageResult.Error -> {
@@ -656,7 +669,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         val chapters = state.viewerChapters ?: return@LaunchedEffect
         currentViewer?.setChapters(chapters)
         host.relayout()
-        frameTick++
+        requestFrame()
         assistUrl = withContext(Dispatchers.IO) {
             runCatching { vm.getChapterUrl() }.getOrNull()
         }
@@ -688,17 +701,17 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
     val orientation = ReaderOrientation.fromPreference(
         if (state.manga != null) vm.getMangaOrientation(resolveDefault = false) else ReaderOrientation.DEFAULT.flagValue
     )
-    val enabledButtons by prefs.readerBottomButtons().changes()
-        .map { it.toImmutableSet() }
-        .collectAsState(initial = prefs.readerBottomButtons().get().toImmutableSet())
-    val showPageNumber by prefs.showPageNumber().changes()
-        .collectAsState(initial = prefs.showPageNumber().get())
-    val cropPaged by prefs.cropBorders().changes().collectAsState(initial = prefs.cropBorders().get())
-    val cropWebtoon by prefs.cropBordersWebtoon().changes().collectAsState(initial = prefs.cropBordersWebtoon().get())
-    val cropContinuous by prefs.cropBordersContinuousVertical().changes()
-        .collectAsState(initial = prefs.cropBordersContinuousVertical().get())
-    val dualPageSplit by prefs.dualPageSplitPaged().changes()
-        .collectAsState(initial = prefs.dualPageSplitPaged().get())
+    val enabledButtonsFlow = remember(prefs) {
+        prefs.readerBottomButtons().changes().map { it.toImmutableSet() }
+    }
+    val enabledButtons by enabledButtonsFlow.collectAsState(
+        initial = remember(prefs) { prefs.readerBottomButtons().get().toImmutableSet() },
+    )
+    val showPageNumber by prefs.showPageNumber().collectAsState()
+    val cropPaged by prefs.cropBorders().collectAsState()
+    val cropWebtoon by prefs.cropBordersWebtoon().collectAsState()
+    val cropContinuous by prefs.cropBordersContinuousVertical().collectAsState()
+    val dualPageSplit by prefs.dualPageSplitPaged().collectAsState()
     val ocrOverlayEnabled by prefs.ocrOverlayEnabled().collectAsState()
     val ocrEnabled = (ocrOverlayEnabled || state.regionOcrEnabled) && vm.isOcrAllowedForCurrentManga()
 
@@ -726,7 +739,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 viewer.setOcrBoxOpacity(ocrBoxOpacity)
                 viewer.setActiveOcrTextOpacity(activeOcrTextOpacity)
                 viewer.setActiveOcrBgOpacity(activeOcrBgOpacity)
-                frameTick++
+                requestFrame()
             }
             is WebtoonViewer -> {
                 viewer.setOcrOutlineVisible(ocrOutlineVisible)
@@ -734,7 +747,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 viewer.setOcrBoxOpacity(ocrBoxOpacity)
                 viewer.setActiveOcrTextOpacity(activeOcrTextOpacity)
                 viewer.setActiveOcrBgOpacity(activeOcrBgOpacity)
-                frameTick++
+                requestFrame()
             }
         }
     }
@@ -769,6 +782,14 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             .collect { vm.setBrightnessOverlayValue(it) }
     }
 
+    val cursorPanMode by prefs.desktopCursorPanMode().collectAsState()
+    LaunchedEffect(cursorPanMode) {
+        eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = cursorPanMode
+    }
+    LaunchedEffect(ocrPopupVisible) {
+        eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (initError != null) {
             Text(
@@ -788,8 +809,6 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         host.viewHost,
                         onEvent = requestFrame,
                         onScrollAt = { deltaY, x, y, isCtrlPressed, eventTime ->
-                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
-                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = prefs.desktopCursorPanMode().get()
                             if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
                                 false
                             } else {
@@ -798,13 +817,10 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                             }
                         },
                         onHover = { x, y, isShiftPressed, eventTime ->
-                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
-                            val cursorPan = prefs.desktopCursorPanMode().get()
-                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = cursorPan
                             if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
                                 false
                             } else {
-                                host.hoverAt(x, y, isShiftPressed, cursorPan, eventTime)
+                                host.hoverAt(x, y, isShiftPressed, cursorPanMode, eventTime)
                             }
                         },
                     ),
@@ -886,7 +902,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         }
                     }
                     host.relayout()
-                    frameTick++
+                    requestFrame()
                 },
                 onClickRetryAllHelp = vm::openRetryAllHelp,
                 onClickBoostPage = {
@@ -1082,7 +1098,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         BackHandler(enabled = ocrPopupVisible) {
             ocrPopupVisible = false
             clearActiveOcrBlock()
-            frameTick++
+            requestFrame()
         }
 
         val popupState = ocrPopupState
@@ -1096,7 +1112,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 onDismiss = {
                     ocrPopupVisible = false
                     clearActiveOcrBlock()
-                    frameTick++
+                    requestFrame()
                 },
                 repository = popupState?.repository ?: dictionaryRepository,
                 anchorX = popupState?.anchorX ?: 0f,
@@ -1163,7 +1179,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         }
                         else -> null
                     }
-                    frameTick++
+                    requestFrame()
                     if (anchorRect != null) {
                         ocrPopupState = ocrPopupState?.copy(
                             anchorX = anchorRect.left,
@@ -1205,6 +1221,7 @@ private data class DesktopOcrPopupState(
 class DesktopReaderVoyagerScreen(
     val mangaId: Long,
     val chapterId: Long,
+    private val onToggleFullscreen: () -> Unit = {},
     private val onExitAtRoot: () -> Unit = {},
 ) : Screen() {
 
@@ -1217,6 +1234,7 @@ class DesktopReaderVoyagerScreen(
             onBack = {
                 if (navigator.canPop) navigator.pop() else onExitAtRoot()
             },
+            onToggleFullscreen = onToggleFullscreen,
         )
     }
 }
@@ -1263,6 +1281,11 @@ private class ReaderHost(
 
     fun render(skiaCanvas: org.jetbrains.skia.Canvas, w: Int, h: Int) = viewHost.render(skiaCanvas, w, h)
 
+    fun findActiveOcrImageView(): eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? {
+        val v = getViewer()?.getView() ?: return null
+        return activeOcrImageView(v.width / 2f, v.height / 2f)
+    }
+
     private fun activeOcrImageView(x: Float? = null, y: Float? = null): eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? {
         val viewer = getViewer() ?: return null
         var fallback: eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? = null
@@ -1288,17 +1311,16 @@ private class ReaderHost(
     }
 
     fun stopCursorPan() {
-        activeOcrImageView()?.stopCursorPan()
+        findActiveOcrImageView()?.stopCursorPan()
     }
 
     fun hoverAt(x: Float, y: Float, isShiftPressed: Boolean, cursorPanMode: Boolean, eventTime: Long): Boolean {
         val viewer = getViewer() ?: return false
         val meta = if (isShiftPressed) android.view.KeyEvent.META_SHIFT_ON else 0
         val ev = android.view.MotionEvent.obtain(eventTime, eventTime, android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, meta)
-        if (viewer.handleGenericMotionEvent(ev)) return true
-        // handleGenericMotionEvent returns false for hover after scheduling OCR/cursor-pan;
-        // trigger a redraw if either mode is active so overlays/pan update immediately.
-        return isShiftPressed || cursorPanMode
+        // handleCursorPanHover schedules Choreographer (which wakes requestFrame) and
+        // handleShiftHover invalidates when a block activates; don't force idle redraws.
+        return viewer.handleGenericMotionEvent(ev)
     }
 
     fun wheelAt(delta: Float, x: Float, y: Float, isCtrlPressed: Boolean, eventTime: Long) {
@@ -1319,7 +1341,8 @@ private class ReaderHost(
         if (rotation == 0) return
         val viewer = getViewer()
         if (viewer is WebtoonViewer) {
-            viewer.recycler.scrollBy(0, (delta * 120f).toInt().let { if (it == 0) rotation * 120 else it })
+            val step = (delta * 160f).toInt().let { if (it == 0) rotation * 160 else it }
+            viewer.recycler.smoothScrollBy(0, step)
         } else if (viewer is PagerViewer) {
             if (rotation > 0) viewer.moveToNext() else viewer.moveToPrevious()
         } else {

@@ -119,9 +119,10 @@ class DesktopViewHost(val root: View) {
     }
 
     fun touch(x: Float, y: Float, action: Int): Boolean {
-        if (action == MotionEvent.ACTION_DOWN) downTime = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) downTime = now
         return root.dispatchTouchEvent(
-            MotionEvent.obtain(downTime, System.currentTimeMillis(), action, x, y, 0),
+            MotionEvent.obtain(downTime, now, action, x, y, 0),
         )
     }
 }
@@ -140,6 +141,8 @@ fun Modifier.desktopTouchInput(
 ): Modifier = pointerInput(host, consumeTouch) {
     awaitPointerEventScope {
         var activeTouch = false
+        var lastHoverTime = 0L
+        var lastScrollTime = 0L
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Main)
             val change = event.changes.firstOrNull() ?: continue
@@ -179,7 +182,9 @@ fun Modifier.desktopTouchInput(
                 } else if (!activeTouch && onHover != null) {
                     val shift = event.keyboardModifiers.isShiftPressed || desktop.input.DesktopKeyRouting.isShiftDown
                     eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isShiftHeld = shift
-                    if (onHover(change.position.x, change.position.y, shift, System.currentTimeMillis())) {
+                    val t = maxOf(android.os.SystemClock.uptimeMillis(), lastHoverTime + 1L)
+                    lastHoverTime = t
+                    if (onHover(change.position.x, change.position.y, shift, t)) {
                         onEvent()
                     }
                 }
@@ -199,13 +204,15 @@ fun Modifier.desktopTouchInput(
                 PointerEventType.Scroll -> {
                     val ctrl = event.keyboardModifiers.isCtrlPressed || desktop.input.DesktopKeyRouting.isCtrlDown
                     eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isCtrlHeld = ctrl
+                    val t = maxOf(android.os.SystemClock.uptimeMillis(), lastScrollTime + 1L)
+                    lastScrollTime = t
                     val handled = if (onScrollAt != null) {
                         onScrollAt(
                             change.scrollDelta.y,
                             change.position.x,
                             change.position.y,
                             ctrl,
-                            System.currentTimeMillis(),
+                            t,
                         )
                     } else {
                         onScroll(change.scrollDelta.y)

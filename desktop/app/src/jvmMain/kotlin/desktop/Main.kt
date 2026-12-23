@@ -217,6 +217,7 @@ fun main(args: Array<String>) {
                                 initialReaderRoute != null -> DesktopReaderVoyagerScreen(
                                     initialReaderRoute.first,
                                     initialReaderRoute.second,
+                                    onToggleFullscreen = toggleFullscreen,
                                     onExitAtRoot = { exitApplication() },
                                 )
                                 initialNovelDir != null -> DesktopNovelVoyagerScreen(
@@ -299,7 +300,13 @@ fun main(args: Array<String>) {
                                         if (top !is DesktopReaderVoyagerScreen ||
                                             top.mangaId != mangaId || top.chapterId != chapterId
                                         ) {
-                                            navigator.push(DesktopReaderVoyagerScreen(mangaId, chapterId))
+                                            navigator.push(
+                                                DesktopReaderVoyagerScreen(
+                                                    mangaId = mangaId,
+                                                    chapterId = chapterId,
+                                                    onToggleFullscreen = toggleFullscreen,
+                                                ),
+                                            )
                                         }
                                     } else if (!bookDir.isNullOrBlank()) {
                                         val novelId = intent.getLongExtra(NovelReaderActivity.EXTRA_NOVEL_ID, -1L)

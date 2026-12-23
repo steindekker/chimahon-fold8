@@ -1,26 +1,19 @@
 package android.animation;
 
+import android.view.Choreographer;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.Interpolator;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
-/** Desktop shim for android.animation.ValueAnimator (Timer-driven, 60fps ticks). */
+/**
+ * Desktop shim for android.animation.ValueAnimator, driven by {@link Choreographer}
+ * so animations run lockstepped with Compose's native vsync refresh rate.
+ */
 public class ValueAnimator extends Animator {
     public interface AnimatorUpdateListener {
         void onAnimationUpdate(ValueAnimator animation);
     }
-
-    private static final ScheduledExecutorService TIMER =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "value-animator");
-                t.setDaemon(true);
-                return t;
-            });
 
     private final float[] floatValues;
     private final int[] intValues;
@@ -30,7 +23,25 @@ public class ValueAnimator extends Animator {
     private volatile boolean running;
     private volatile boolean cancelled;
     private float animatedFraction;
-    private long startTime;
+    private long startTimeNanos;
+
+    private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!running || cancelled) return;
+            long elapsedNanos = Math.max(0L, frameTimeNanos - startTimeNanos);
+            long durNanos = Math.max(1L, getDuration()) * 1_000_000L;
+            float linear = Math.min(1f, (float) ((double) elapsedNanos / (double) durNanos));
+            animatedFraction = interpolator != null ? interpolator.getInterpolation(linear) : linear;
+            for (AnimatorUpdateListener l : new ArrayList<>(updateListeners)) l.onAnimationUpdate(ValueAnimator.this);
+            if (linear >= 1f) {
+                running = false;
+                fireEnd();
+            } else if (running && !cancelled) {
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+    };
 
     private ValueAnimator(float[] values, boolean isFloat) {
         this.floatValues = values;
@@ -98,29 +109,9 @@ public class ValueAnimator extends Animator {
         if (running) return;
         running = true;
         cancelled = false;
-        startTime = System.currentTimeMillis();
+        startTimeNanos = System.nanoTime();
         fireStart();
-        scheduleTick();
-    }
-
-    private void scheduleTick() {
-        TIMER.schedule(() -> {
-            if (!running || cancelled) return;
-            javax.swing.SwingUtilities.invokeLater(() -> {
-                if (!running || cancelled) return;
-                long elapsed = System.currentTimeMillis() - startTime;
-                long dur = Math.max(1, getDuration());
-                float linear = Math.min(1f, elapsed / (float) dur);
-                animatedFraction = interpolator != null ? interpolator.getInterpolation(linear) : linear;
-                for (AnimatorUpdateListener l : new ArrayList<>(updateListeners)) l.onAnimationUpdate(this);
-                if (linear >= 1f) {
-                    running = false;
-                    fireEnd();
-                } else if (running && !cancelled) {
-                    scheduleTick();
-                }
-            });
-        }, 16, TimeUnit.MILLISECONDS);
+        Choreographer.getInstance().postFrameCallback(frameCallback);
     }
 
     @Override
@@ -128,6 +119,7 @@ public class ValueAnimator extends Animator {
         if (!running) return;
         cancelled = true;
         running = false;
+        Choreographer.getInstance().removeFrameCallback(frameCallback);
         fireCancel();
         fireEnd();
     }
