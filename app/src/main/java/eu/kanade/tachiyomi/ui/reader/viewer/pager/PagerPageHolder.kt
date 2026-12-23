@@ -103,6 +103,9 @@ class PagerPageHolder(
     private var mergedPage2H: Int = 0
     private var mergedCenterMargin: Int = 0
     private var mergedIsLTR: Boolean = true
+    private var mergedPage1CropRect: android.graphics.RectF? = null
+    private var mergedPage2CropRect: android.graphics.RectF? = null
+    private var mergedAlreadyCropped: Boolean = false
 
     /**
      * Job for loading the page.
@@ -254,6 +257,14 @@ class PagerPageHolder(
         panels = emptyList()
         currentPanelIndex = -1
         pendingBackwardNavigation = false
+        mergedPage1W = 0
+        mergedPage1H = 0
+        mergedPage2W = 0
+        mergedPage2H = 0
+        mergedCenterMargin = 0
+        mergedPage1CropRect = null
+        mergedPage2CropRect = null
+        mergedAlreadyCropped = false
 
         panelDetectionJob?.cancel()
         panelDetectionGeneration++
@@ -292,9 +303,9 @@ class PagerPageHolder(
                             } else {
                                 null to false
                             }
-                            if (src2 != null && !page.fullPage && !viewer.config.imageCropBorders && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
+                            if (src2 != null && !page.fullPage && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
                                 val maxSwapDim = if (isDesktop) 6144 else 4096
-                                directMergedBitmap = mergePagesToBitmap(src1, src2, maxSwapDim)
+                                directMergedBitmap = mergePagesToBitmap(src1, src2, maxSwapDim, viewer.config.imageCropBorders)
                                 if (directMergedBitmap != null) {
                                     Buffer() to (pending1 || pending2)
                                 } else {
@@ -313,7 +324,7 @@ class PagerPageHolder(
                             null
                         }
 
-                        val cropRect = if (directMergedBitmap == null && !isAnimated && viewer.config.imageCropBorders) {
+                        val cropRect = if (directMergedBitmap == null && !mergedAlreadyCropped && !isAnimated && viewer.config.imageCropBorders) {
                             OcrCoordinateMapper.detectCropRect(itemSource)
                         } else null
                         pageCropRect = cropRect
@@ -331,7 +342,7 @@ class PagerPageHolder(
             val imageConfig = Config(
                 zoomDuration = viewer.config.doubleTapAnimDuration,
                 minimumScaleType = viewer.config.imageScaleType,
-                cropBorders = viewer.config.imageCropBorders,
+                cropBorders = viewer.config.imageCropBorders && !mergedAlreadyCropped,
                 zoomStartPosition = viewer.config.imageZoomType,
                 landscapeZoom = viewer.config.landscapeZoom,
                 // KMK -->
@@ -360,7 +371,7 @@ class PagerPageHolder(
                 removeErrorLayout()
                 maybeStartPanelDetection(loadResult)
                 if (needsBackgroundUpscale && !loadResult.isAnimated && upscalerModel != UpscalerModel.OFF) {
-                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig, pageCropRect)
+                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig, pageCropRect, viewer.config.imageCropBorders)
                 }
             }
         } catch (e: Throwable) {
@@ -397,6 +408,7 @@ class PagerPageHolder(
         model: UpscalerModel,
         imageConfig: Config,
         cropRect: RectF?,
+        cropBordersEnabled: Boolean,
     ) {
         upscaleJob?.cancel()
         upscaleJob = scope.launch {
@@ -447,37 +459,32 @@ class PagerPageHolder(
                             return@withIOContext null
                         }
                         try {
-                            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
-                            val centerMargin = calculateCenterMargin(bmp1.height, bmp2.height)
-                            mergedPage1W = bmp1.width
-                            mergedPage1H = bmp1.height
-                            mergedPage2W = bmp2.width
-                            mergedPage2H = bmp2.height
-                            mergedCenterMargin = centerMargin
-                            mergedIsLTR = isLTR
-
-                            val leftBmp = if (isLTR) bmp1 else bmp2
-                            val rightBmp = if (isLTR) bmp2 else bmp1
-                            val totalW = leftBmp.width + centerMargin + rightBmp.width
-                            val totalH = max(leftBmp.height, rightBmp.height)
-                            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) {
-                                return@withIOContext null
-                            }
-                            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
-                            val canvas = android.graphics.Canvas(combined)
-                            canvas.drawColor(viewer.config.pageCanvasColor)
-                            val leftTop = (totalH - leftBmp.height) / 2f
-                            val rightTop = (totalH - rightBmp.height) / 2f
-                            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
-                            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
-                            val finalSw = if (imageConfig.cropBorders && cropRect != null) {
-                                val cropped = cropBitmap(combined, cropRect)
-                                if (cropped !== combined) combined.recycle()
-                                cropped
+                            val c1 = if (cropBordersEnabled) {
+                                mergedPage1CropRect ?: OcrCoordinateMapper.detectCropRect(Buffer().write(bytes1))
                             } else {
-                                combined
+                                null
                             }
-                            toHardwareBitmap(finalSw)
+                            val c2 = if (cropBordersEnabled) {
+                                mergedPage2CropRect ?: OcrCoordinateMapper.detectCropRect(Buffer().write(bytes2))
+                            } else {
+                                null
+                            }
+                            val cropped1 = if (c1 != null) cropBitmap(bmp1, c1) else bmp1
+                            val cropped2 = if (c2 != null) cropBitmap(bmp2, c2) else bmp2
+                            try {
+                                val combined = compositeDoublePageSpread(
+                                    bmp1 = cropped1,
+                                    bmp2 = cropped2,
+                                    crop1 = c1,
+                                    crop2 = c2,
+                                    cropEnabled = cropBordersEnabled,
+                                    maxSwapDim = maxSwapDim,
+                                ) ?: return@withIOContext null
+                                toHardwareBitmap(combined)
+                            } finally {
+                                if (cropped1 !== bmp1) cropped1.recycle()
+                                if (cropped2 !== bmp2) cropped2.recycle()
+                            }
                         } finally {
                             bmp1.recycle()
                             bmp2.recycle()
@@ -861,6 +868,92 @@ class PagerPageHolder(
     }
 
     /**
+     * Composites two already-cropped (when [cropEnabled]) page bitmaps into a double-page spread.
+     * - Trims inner white spine margins individually per page while keeping full-bleed spreads seamless.
+     * - Height-matches slightly different cropped page heights (within 28%) so mixed bleed + panel
+     *   spreads align flush top-to-bottom without awkward bottom gaps.
+     * - Records exact drawn dimensions and per-page crop rects for [loadOcrWithTransform].
+     */
+    private fun compositeDoublePageSpread(
+        bmp1: Bitmap,
+        bmp2: Bitmap,
+        crop1: RectF?,
+        crop2: RectF?,
+        cropEnabled: Boolean,
+        maxSwapDim: Int,
+    ): Bitmap? {
+        val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+        val leftBmp = if (isLTR) bmp1 else bmp2
+        val rightBmp = if (isLTR) bmp2 else bmp1
+        val leftCrop = if (isLTR) crop1 else crop2
+        val rightCrop = if (isLTR) crop2 else crop1
+
+        val rawLeftH = leftBmp.height
+        val rawRightH = rightBmp.height
+        val totalH = max(rawLeftH, rawRightH)
+        val shouldMatchHeight = cropEnabled &&
+            rawLeftH != rawRightH &&
+            kotlin.math.min(rawLeftH, rawRightH) >= (totalH * 0.72f).toInt()
+
+        val drawnLeftW = if (shouldMatchHeight && rawLeftH < totalH) {
+            (leftBmp.width.toFloat() * totalH / rawLeftH).toInt().coerceAtLeast(1)
+        } else {
+            leftBmp.width
+        }
+        val drawnLeftH = if (shouldMatchHeight) totalH else rawLeftH
+
+        val drawnRightW = if (shouldMatchHeight && rawRightH < totalH) {
+            (rightBmp.width.toFloat() * totalH / rawRightH).toInt().coerceAtLeast(1)
+        } else {
+            rightBmp.width
+        }
+        val drawnRightH = if (shouldMatchHeight) totalH else rawRightH
+
+        val baseCenterMargin = calculateCenterMargin(drawnLeftH, drawnRightH)
+        val effectiveCenterMargin = if (cropEnabled) {
+            val leftInnerCropped = leftCrop != null && leftCrop.right < 0.995f
+            val rightInnerCropped = rightCrop != null && rightCrop.left > 0.005f
+            if (leftInnerCropped || rightInnerCropped) {
+                max(baseCenterMargin, (totalH * 0.007f).toInt().coerceIn(6, 14))
+            } else {
+                0
+            }
+        } else {
+            baseCenterMargin
+        }
+
+        val totalW = drawnLeftW + effectiveCenterMargin + drawnRightW
+        if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) return null
+
+        mergedPage1W = if (isLTR) drawnLeftW else drawnRightW
+        mergedPage1H = if (isLTR) drawnLeftH else drawnRightH
+        mergedPage2W = if (isLTR) drawnRightW else drawnLeftW
+        mergedPage2H = if (isLTR) drawnRightH else drawnLeftH
+        mergedCenterMargin = effectiveCenterMargin
+        mergedIsLTR = isLTR
+        mergedPage1CropRect = crop1
+        mergedPage2CropRect = crop2
+        mergedAlreadyCropped = cropEnabled
+
+        val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(combined)
+        canvas.drawColor(viewer.config.pageCanvasColor)
+        val filterPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val leftTop = (totalH - drawnLeftH) / 2
+        val rightTop = (totalH - drawnRightH) / 2
+        val leftDst = android.graphics.Rect(0, leftTop, drawnLeftW, leftTop + drawnLeftH)
+        val rightDst = android.graphics.Rect(
+            drawnLeftW + effectiveCenterMargin,
+            rightTop,
+            drawnLeftW + effectiveCenterMargin + drawnRightW,
+            rightTop + drawnRightH,
+        )
+        canvas.drawBitmap(leftBmp, null, leftDst, if (drawnLeftH != rawLeftH) filterPaint else null)
+        canvas.drawBitmap(rightBmp, null, rightDst, if (drawnRightH != rawRightH) filterPaint else null)
+        return combined
+    }
+
+    /**
      * Direct in-memory Bitmap merge for desktop spreads (avoids PNG/JPEG re-encoding and
      * second decode through ImageDecoder / HardwareBitmap). Returns null to fall back to [mergePages].
      */
@@ -868,19 +961,19 @@ class PagerPageHolder(
         imageSource: BufferedSource,
         imageSource2: BufferedSource,
         maxSwapDim: Int,
+        cropBorders: Boolean = false,
     ): Bitmap? {
         if (ImageUtil.isAnimatedAndSupported(imageSource.peek()) ||
             ImageUtil.isAnimatedAndSupported(imageSource2.peek())
         ) {
             return null
         }
-        val b1 = decodeImage(imageSource.peek()) ?: return null
+        val (b1, crop1) = decodeImageWithCrop(imageSource.peek(), cropBorders) ?: return null
         if (b1.height < b1.width) {
             b1.recycle()
             return null
         }
-        val b2 = decodeImage(imageSource2.peek())
-        if (b2 == null) {
+        val (b2, crop2) = decodeImageWithCrop(imageSource2.peek(), cropBorders) ?: run {
             b1.recycle()
             return null
         }
@@ -890,34 +983,53 @@ class PagerPageHolder(
             return null
         }
         return try {
-            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
-            val centerMargin = calculateCenterMargin(b1.height, b2.height)
-            val leftBmp = if (isLTR) b1 else b2
-            val rightBmp = if (isLTR) b2 else b1
-            val totalW = leftBmp.width + centerMargin + rightBmp.width
-            val totalH = max(leftBmp.height, rightBmp.height)
-            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) return null
-
-            mergedPage1W = b1.width
-            mergedPage1H = b1.height
-            mergedPage2W = b2.width
-            mergedPage2H = b2.height
-            mergedCenterMargin = centerMargin
-            mergedIsLTR = isLTR
-
-            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(combined)
-            canvas.drawColor(viewer.config.pageCanvasColor)
-            val leftTop = (totalH - leftBmp.height) / 2f
-            val rightTop = (totalH - rightBmp.height) / 2f
-            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
-            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
+            val combined = compositeDoublePageSpread(
+                bmp1 = b1,
+                bmp2 = b2,
+                crop1 = crop1,
+                crop2 = crop2,
+                cropEnabled = cropBorders,
+                maxSwapDim = maxSwapDim,
+            ) ?: return null
             imageSource.close()
             imageSource2.close()
             toHardwareBitmap(combined)
         } finally {
             b1.recycle()
             b2.recycle()
+        }
+    }
+
+    private fun decodeImageWithCrop(imageSource: BufferedSource, cropBorders: Boolean): Pair<Bitmap, RectF?>? {
+        return try {
+            val decoder = ImageDecoder.newInstance(imageSource.inputStream(), cropBorders) ?: return null
+            try {
+                val bmp = decoder.decode() ?: return null
+                val cropRect = if (cropBorders) {
+                    val ow = decoder.originalWidth.toFloat()
+                    val oh = decoder.originalHeight.toFloat()
+                    if (ow > 0f && oh > 0f &&
+                        (decoder.cropX != 0 || decoder.cropY != 0 || decoder.width != decoder.originalWidth || decoder.height != decoder.originalHeight)
+                    ) {
+                        RectF(
+                            decoder.cropX / ow,
+                            decoder.cropY / oh,
+                            (decoder.cropX + decoder.width) / ow,
+                            (decoder.cropY + decoder.height) / oh,
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                bmp to cropRect
+            } finally {
+                decoder.recycle()
+            }
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Cannot decode image" }
+            null
         }
     }
 
@@ -963,7 +1075,9 @@ class PagerPageHolder(
             return imageSource
         }
 
-        val imageBitmap = decodeImage(imageSource)
+        val cropBorders = viewer.config.imageCropBorders
+        val decoded1 = decodeImageWithCrop(imageSource, cropBorders)
+        val imageBitmap = decoded1?.first
         if (imageBitmap == null) {
             imageSource2.close()
             page.fullPage = true
@@ -980,7 +1094,8 @@ class PagerPageHolder(
             return imageSource
         }
 
-        val imageBitmap2 = decodeImage(imageSource2)
+        val decoded2 = decodeImageWithCrop(imageSource2, cropBorders)
+        val imageBitmap2 = decoded2?.first
         if (imageBitmap2 == null) {
             imageSource2.close()
             extraPage?.fullPage = true
@@ -999,6 +1114,29 @@ class PagerPageHolder(
             return imageSource
         }
 
+        imageSource.close()
+        imageSource2.close()
+
+        if (cropBorders) {
+            val combined = compositeDoublePageSpread(
+                bmp1 = imageBitmap,
+                bmp2 = imageBitmap2,
+                crop1 = decoded1.second,
+                crop2 = decoded2.second,
+                cropEnabled = true,
+                maxSwapDim = Int.MAX_VALUE,
+            )
+            if (combined != null) {
+                imageBitmap.recycle()
+                imageBitmap2.recycle()
+                val output = Buffer()
+                combined.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())
+                combined.recycle()
+                updateProgress(100)
+                return output
+            }
+        }
+
         val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
         val centerMargin = calculateCenterMargin(imageBitmap.height, imageBitmap2.height)
 
@@ -1009,9 +1147,6 @@ class PagerPageHolder(
         mergedPage2H = imageBitmap2.height
         mergedCenterMargin = centerMargin
         mergedIsLTR = isLTR
-
-        imageSource.close()
-        imageSource2.close()
 
         return ImageUtil.mergeBitmaps(imageBitmap, imageBitmap2, isLTR, centerMargin, viewer.config.pageCanvasColor) {
             updateProgress(it)
@@ -1249,8 +1384,14 @@ class PagerPageHolder(
             val ep = extraPage
             if (ep != null && mergedPage1W > 0 && !page.fullPage && !page.isolatedPage) {
                 logcat { "OCR merge-mode: page=${page.index} extra=${ep.index}" }
-                val rawBlocks1 = viewModel.getOcrBlocks(page)
-                val rawBlocks2 = viewModel.getOcrBlocks(ep)
+                var rawBlocks1 = viewModel.getOcrBlocks(page)
+                var rawBlocks2 = viewModel.getOcrBlocks(ep)
+                mergedPage1CropRect?.let { rect ->
+                    if (rawBlocks1.isNotEmpty()) rawBlocks1 = OcrCoordinateMapper.remapToCrop(rawBlocks1, rect)
+                }
+                mergedPage2CropRect?.let { rect ->
+                    if (rawBlocks2.isNotEmpty()) rawBlocks2 = OcrCoordinateMapper.remapToCrop(rawBlocks2, rect)
+                }
                 var merged = OcrCoordinateMapper.mapToMerged(
                     blocks1 = rawBlocks1,
                     page1W = mergedPage1W,
@@ -1262,9 +1403,9 @@ class PagerPageHolder(
                     centerMarginPx = mergedCenterMargin,
                 )
 
-                // Apply crop remap if needed
+                // Apply post-merge crop remap only if pages were not already cropped individually.
                 val cropRect = pageCropRect
-                if (cropBordersEnabled && merged.isNotEmpty() && cropRect != null) {
+                if (cropBordersEnabled && !mergedAlreadyCropped && merged.isNotEmpty() && cropRect != null) {
                     merged = OcrCoordinateMapper.remapToCrop(merged, cropRect)
                     logcat { "OCR merge crop-remap done: ${merged.size} blocks" }
                 }

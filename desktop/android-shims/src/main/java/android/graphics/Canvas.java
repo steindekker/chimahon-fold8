@@ -180,21 +180,27 @@ public class Canvas {
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, Rect dst, Paint paint) {
-        if (bitmap == null || bitmap.isRecycled()) return;
+        if (bitmap == null || bitmap.isRecycled() || dst == null) return;
         org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
         if (img == null) return;
+        org.jetbrains.skia.Rect srcRect = src != null
+                ? org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom)
+                : org.jetbrains.skia.Rect.makeLTRB(0, 0, bitmap.getWidth(), bitmap.getHeight());
         sk.drawImageRect(img,
-                org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom),
+                srcRect,
                 org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
                 sampling(paint), skPaint(paint), false);
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, RectF dst, Paint paint) {
-        if (bitmap == null || bitmap.isRecycled()) return;
+        if (bitmap == null || bitmap.isRecycled() || dst == null) return;
         org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
         if (img == null) return;
+        org.jetbrains.skia.Rect srcRect = src != null
+                ? org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom)
+                : org.jetbrains.skia.Rect.makeLTRB(0, 0, bitmap.getWidth(), bitmap.getHeight());
         sk.drawImageRect(img,
-                org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom),
+                srcRect,
                 org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
                 sampling(paint), skPaint(paint), false);
     }
