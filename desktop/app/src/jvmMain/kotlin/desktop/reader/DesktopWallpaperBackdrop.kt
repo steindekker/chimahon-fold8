@@ -65,8 +65,14 @@ fun DesktopWallpaperBackdrop(
     Box(modifier.fillMaxSize().background(Color.Black)) {
         val bmp = wallpaperBitmap
         if (bmp != null) {
-            val imageModifier = if (mode == DesktopWallpaperMode.WALLPAPER_BLUR) {
-                Modifier.fillMaxSize().blur(14.dp)
+            val blurRadius = when (mode) {
+                DesktopWallpaperMode.WALLPAPER -> 3.dp
+                DesktopWallpaperMode.WALLPAPER_DIM -> 3.dp
+                DesktopWallpaperMode.WALLPAPER_BLUR -> 14.dp
+                DesktopWallpaperMode.OFF -> 0.dp
+            }
+            val imageModifier = if (blurRadius > 0.dp) {
+                Modifier.fillMaxSize().blur(blurRadius)
             } else {
                 Modifier.fillMaxSize()
             }
@@ -78,9 +84,9 @@ fun DesktopWallpaperBackdrop(
                 modifier = imageModifier,
             )
             val scrimAlpha = when (mode) {
-                DesktopWallpaperMode.WALLPAPER -> 0.14f
-                DesktopWallpaperMode.WALLPAPER_DIM -> 0.45f
-                DesktopWallpaperMode.WALLPAPER_BLUR -> 0.35f
+                DesktopWallpaperMode.WALLPAPER -> 0.65f
+                DesktopWallpaperMode.WALLPAPER_DIM -> 0.80f
+                DesktopWallpaperMode.WALLPAPER_BLUR -> 0.60f
                 DesktopWallpaperMode.OFF -> 1f
             }
             if (scrimAlpha > 0f) {
