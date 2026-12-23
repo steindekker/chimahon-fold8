@@ -282,6 +282,20 @@ public class Canvas {
         return skDepth;
     }
 
+    public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
+        int clamped = Math.max(0, Math.min(255, alpha));
+        if (clamped >= 255) return save();
+        skDepth++;
+        org.jetbrains.skia.Paint layerPaint = new org.jetbrains.skia.Paint();
+        try {
+            layerPaint.setAlpha(clamped);
+            sk.saveLayer(org.jetbrains.skia.Rect.makeLTRB(left, top, right, bottom), layerPaint);
+        } finally {
+            layerPaint.close();
+        }
+        return skDepth;
+    }
+
     public void restore() {
         if (skDepth > 0) {
             sk.restore();

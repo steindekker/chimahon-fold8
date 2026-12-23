@@ -117,10 +117,15 @@ public class DirectionalViewPager extends ViewGroup {
     }
 
     void initViewPager() {
-        // Match Android ViewPager's quintic ease-out interpolator for crisp, natural deceleration.
+        // Calm blended ease-in-out curve: gentle launch from rest (no abrupt slap)
+        // with an unhurried, silky deceleration settle.
         mScroller = new Scroller(getContext(), t -> {
-            float f = t - 1.0f;
-            return f * f * f * f * f + 1.0f;
+            float easeInOut = t < 0.5f
+                    ? 4f * t * t * t
+                    : 1f - (float) Math.pow(-2f * t + 2f, 3) / 2f;
+            float inv = 1f - t;
+            float easeOut = 1f - inv * inv * inv;
+            return 0.65f * easeInOut + 0.35f * easeOut;
         });
         ViewConfiguration vc = ViewConfiguration.get(getContext());
         mTouchSlop = vc.getScaledTouchSlop();
@@ -270,11 +275,56 @@ public class DirectionalViewPager extends ViewGroup {
             return;
         }
         int delta = Math.abs(mIsHorizontal ? dx : dy);
-        int duration = Math.min(260, Math.max(140, (int) (180f * (0.5f + 0.5f * (float) delta / pageSize))));
+        // Calm, unhurried desktop page transition (~360ms single turn, capped at 440ms on multi-page jumps).
+        int duration = Math.min(440, Math.max(240, (int) (360f * (0.45f + 0.55f * (float) delta / pageSize))));
         mScroller.startScroll(sx, sy, dx, dy, duration);
         setScrollState(SCROLL_STATE_SETTLING);
         removeCallbacks(mScrollTick);
         invalidate();
+    }
+
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        int ps = pageSize();
+        if (mScrollState != SCROLL_STATE_SETTLING || ps <= 0 || mItems.isEmpty()) {
+            super.dispatchDraw(canvas);
+            return;
+        }
+        int vw = getWidth();
+        int vh = getHeight();
+        int scroll = mIsHorizontal ? getScrollX() : getScrollY();
+        // Calm glide-fade: shorten full-screen travel to a gentle ~24% drift while
+        // smoothly cross-dissolving outgoing and incoming pages (zero abrupt whip).
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() != VISIBLE) continue;
+            int childStart = mIsHorizontal ? child.getLeft() : child.getTop();
+            float pos = (childStart - scroll) / (float) ps;
+            float absPos = Math.abs(pos);
+            if (absPos >= 1f) continue;
+
+            float linearFade = 1f - absPos;
+            float smoothAlpha = linearFade * linearFade * (3f - 2f * linearFade);
+            int alphaByte = Math.round(smoothAlpha * 255f);
+            if (alphaByte <= 1) continue;
+
+            // Pull travel 76% inward so the page glides calmly ~24% of viewport width.
+            float dampShift = -pos * ps * 0.76f;
+            int cw = child.getWidth();
+            int ch = child.getHeight();
+            int save = canvas.save();
+            canvas.translate(
+                    child.getLeft() + (mIsHorizontal ? dampShift : 0f),
+                    child.getTop() + (mIsHorizontal ? 0f : dampShift));
+            if (cw > 0 && ch > 0) {
+                canvas.clipRect(0, 0, cw, ch);
+            }
+            if (alphaByte < 255 && cw > 0 && ch > 0) {
+                canvas.saveLayerAlpha(0, 0, cw, ch, alphaByte);
+            }
+            child.draw(canvas);
+            canvas.restoreToCount(save);
+        }
     }
 
     // --- populate / items ---

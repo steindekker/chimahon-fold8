@@ -48,6 +48,7 @@ public class RecyclerView extends ViewGroup {
         public final View itemView;
         int mPosition = NO_POSITION;
         int mBindingPosition = NO_POSITION;
+        int mItemViewType = 0;
         boolean mRecycled;
 
         public ViewHolder(View itemView) {
@@ -345,6 +346,7 @@ public class RecyclerView extends ViewGroup {
             holder = pool.remove(pool.size() - 1);
         } else {
             holder = mAdapter.onCreateViewHolder(this, viewType);
+            holder.mItemViewType = viewType;
         }
         holder.mPosition = position;
         holder.mBindingPosition = position;
@@ -354,7 +356,7 @@ public class RecyclerView extends ViewGroup {
     }
 
     void recycleHolder(ViewHolder holder) {
-        int viewType = mAdapter != null ? mAdapter.getItemViewType(holder.mBindingPosition) : 0;
+        int viewType = holder.mItemViewType;
         holder.mRecycled = true;
         mAdapter.onViewRecycled(holder);
         mPool.computeIfAbsent(viewType, k -> new ArrayList<>()).add(holder);
