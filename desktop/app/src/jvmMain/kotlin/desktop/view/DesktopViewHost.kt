@@ -4,10 +4,15 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewParent
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isBackPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isForwardPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import org.jetbrains.skia.Image
 
@@ -137,6 +142,11 @@ fun Modifier.desktopTouchInput(
     onScroll: (Float) -> Boolean = { false },
     onScrollAt: ((deltaY: Float, x: Float, y: Float, isCtrlPressed: Boolean, eventTime: Long) -> Boolean)? = null,
     onHover: ((x: Float, y: Float, isShiftPressed: Boolean, eventTime: Long) -> Boolean)? = null,
+    onSecondaryClick: (() -> Boolean)? = null,
+    onTertiaryClick: (() -> Boolean)? = null,
+    onMouseBack: (() -> Boolean)? = null,
+    onMouseForward: (() -> Boolean)? = null,
+    onPointerActivity: (() -> Unit)? = null,
     consumeTouch: Boolean = true,
 ): Modifier = pointerInput(host, consumeTouch) {
     awaitPointerEventScope {
@@ -146,14 +156,43 @@ fun Modifier.desktopTouchInput(
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Main)
             val change = event.changes.firstOrNull() ?: continue
+            onPointerActivity?.invoke()
             when (event.type) {
                 PointerEventType.Press -> {
-                    host.disallowIntercept = false
-                    activeTouch = true
-                    if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_DOWN)) {
-                        onEvent()
-                        if (consumeTouch || host.disallowIntercept) {
-                            change.consume()
+                    when {
+                        event.button == PointerButton.Secondary || event.buttons.isSecondaryPressed -> {
+                            if (onSecondaryClick?.invoke() == true) {
+                                onEvent()
+                                change.consume()
+                            }
+                        }
+                        event.button == PointerButton.Tertiary || event.buttons.isTertiaryPressed -> {
+                            if (onTertiaryClick?.invoke() == true) {
+                                onEvent()
+                                change.consume()
+                            }
+                        }
+                        event.button == PointerButton.Back || event.buttons.isBackPressed -> {
+                            if (onMouseBack?.invoke() == true) {
+                                onEvent()
+                                change.consume()
+                            }
+                        }
+                        event.button == PointerButton.Forward || event.buttons.isForwardPressed -> {
+                            if (onMouseForward?.invoke() == true) {
+                                onEvent()
+                                change.consume()
+                            }
+                        }
+                        else -> {
+                            host.disallowIntercept = false
+                            activeTouch = true
+                            if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_DOWN)) {
+                                onEvent()
+                                if (consumeTouch || host.disallowIntercept) {
+                                    change.consume()
+                                }
+                            }
                         }
                     }
                 }

@@ -8,22 +8,37 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,17 +46,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import chimahon.ocr.CropPresets
+import desktop.DesktopWindowTitle
 import desktop.input.DesktopReaderInput
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import eu.kanade.presentation.reader.ChapterListDialog
 import eu.kanade.presentation.reader.OcrRegionSelector
 import eu.kanade.presentation.reader.OcrSearchDialog
@@ -481,9 +506,70 @@ fun DesktopReaderScreen(
         }
     }
 
+    var showShortcutsHelp by remember { mutableStateOf(false) }
+    var showGoToPageDialog by remember { mutableStateOf(false) }
+    var lastPointerMoveMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var cursorHidden by remember { mutableStateOf(false) }
+
+    val blankPointerIcon = remember {
+        val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        PointerIcon(
+            Toolkit.getDefaultToolkit().createCustomCursor(img, java.awt.Point(0, 0), "blank_reader_cursor"),
+        )
+    }
+
+    // Live desktop window title showing current manga, chapter, and page.
+    LaunchedEffect(state.manga?.title, state.currentChapter?.chapter?.name, state.currentPage, state.currentChapter?.pages?.size) {
+        val mangaTitle = state.manga?.title?.takeIf { it.isNotBlank() }
+        val chapterName = state.currentChapter?.chapter?.name?.takeIf { it.isNotBlank() }
+        val total = state.currentChapter?.pages?.size ?: 0
+        val page = state.currentPage
+        DesktopWindowTitle.title = when {
+            mangaTitle != null && chapterName != null && total > 0 && page > 0 ->
+                "$mangaTitle — $chapterName ($page/$total) · Chimahon"
+            mangaTitle != null && chapterName != null ->
+                "$mangaTitle — $chapterName · Chimahon"
+            mangaTitle != null -> "$mangaTitle · Chimahon"
+            else -> "Chimahon"
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { DesktopWindowTitle.reset() }
+    }
+
+    // Auto-hide idle mouse cursor in the reader after 2.5s when unobstructed.
+    val cursorShouldStayVisible = state.menuVisible ||
+        state.dialog != null ||
+        ocrPopupVisible ||
+        ocrRegionSelecting ||
+        ocrSelectionPanelState != null ||
+        showShortcutsHelp ||
+        showGoToPageDialog
+    LaunchedEffect(lastPointerMoveMs, cursorShouldStayVisible) {
+        if (cursorShouldStayVisible) {
+            cursorHidden = false
+            return@LaunchedEffect
+        }
+        cursorHidden = false
+        delay(2_500)
+        cursorHidden = true
+    }
+
     DisposableEffect(host) {
         DesktopReaderInput.keyHandler = { key ->
+            val modalBlockingKeys = state.dialog != null ||
+                showGoToPageDialog ||
+                ocrSelectionPanelState != null ||
+                ocrPopupDesktopController.isModalSheetOpen()
             when {
+                showShortcutsHelp && (key == Key.Escape || key == Key.H) -> {
+                    showShortcutsHelp = false
+                    true
+                }
+                showGoToPageDialog && key == Key.Escape -> {
+                    showGoToPageDialog = false
+                    true
+                }
                 ocrRegionSelecting && key == Key.Escape -> {
                     cancelOcrRegion()
                     true
@@ -500,8 +586,19 @@ fun DesktopReaderScreen(
                     }
                     true
                 }
+                // While a modal text-input dialog (Search / GoToPage / MineWithOptions / AI Explain)
+                // is open, do not intercept single-letter or navigation shortcuts.
+                modalBlockingKeys -> false
                 ocrPopupVisible && (key == Key.A || key == Key.Enter) -> {
                     ocrPopupDesktopController.mineCurrentEntry?.invoke()
+                    true
+                }
+                ocrPopupVisible && key == Key.W -> {
+                    ocrPopupDesktopController.playCurrentAudio?.invoke()
+                    true
+                }
+                ocrPopupVisible && key == Key.E -> {
+                    ocrPopupDesktopController.openCurrentInAnki?.invoke()
                     true
                 }
                 ocrPopupVisible && (key == Key.DirectionUp || key == Key.PageUp) -> {
@@ -512,19 +609,111 @@ fun DesktopReaderScreen(
                     ocrNativeNavigate?.invoke(1)
                     true
                 }
-                state.dialog == null && (key == Key.F || key == Key.F11) -> {
+                key == Key.H -> {
+                    showShortcutsHelp = !showShortcutsHelp
+                    true
+                }
+                key == Key.F || key == Key.F11 -> {
                     onToggleFullscreen()
                     true
                 }
-                state.dialog == null && key == Key.M -> {
+                key == Key.M -> {
                     activity.toggleMenu()
                     true
                 }
-                state.dialog == null && key == Key.O -> {
+                key == Key.O -> {
                     toggleOcrFromReader()
                     true
                 }
-                state.dialog == null && key == Key.Z -> {
+                key == Key.D -> {
+                    val nextDouble = !vm.state.value.doublePages
+                    vm.setDoublePages(nextDouble)
+                    context.toast(if (nextDouble) "Page layout: Double Page (D)" else "Page layout: Single Page (D)")
+                    true
+                }
+                key == Key.S -> {
+                    if (vm.state.value.doublePages) {
+                        activity.shiftDoublePages()
+                        context.toast("Shifted double-page spread (S)")
+                    } else {
+                        context.toast("Shift spread applies in Double Page mode (D)")
+                    }
+                    true
+                }
+                key == Key.C -> {
+                    vm.toggleCropBorders()
+                    val nowCropped = when {
+                        ReadingMode.fromPreference(vm.getMangaReadingMode(resolveDefault = true)).type is ReadingMode.ViewerType.Pager ->
+                            prefs.cropBorders().get()
+                        ReadingMode.fromPreference(vm.getMangaReadingMode(resolveDefault = true)) == ReadingMode.WEBTOON ->
+                            prefs.cropBordersWebtoon().get()
+                        else -> prefs.cropBordersContinuousVertical().get()
+                    }
+                    context.toast(if (nowCropped) "Crop borders: On (C)" else "Crop borders: Off (C)")
+                    true
+                }
+                key == Key.B -> {
+                    val willBookmark = !vm.state.value.bookmarked
+                    vm.toggleChapterBookmark()
+                    context.toast(if (willBookmark) "Chapter bookmarked (B)" else "Bookmark removed (B)")
+                    true
+                }
+                key == Key.R -> {
+                    if (vm.isOcrAllowedForCurrentManga()) {
+                        startOcrRegionSelection()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.T -> {
+                    val nextOutline = !prefs.ocrOutlineVisible().get()
+                    prefs.ocrOutlineVisible().set(nextOutline)
+                    context.toast(if (nextOutline) "OCR box outlines: Shown (T)" else "OCR box outlines: Hidden (T)")
+                    true
+                }
+                key == Key.G -> {
+                    if ((vm.state.value.currentChapter?.pages?.size ?: 0) > 1) {
+                        showGoToPageDialog = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.Slash || key == Key.Search -> {
+                    if (vm.isOcrAllowedForCurrentManga()) {
+                        vm.openOcrSearchDialog()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.Plus -> {
+                    if (host.zoomByStep(1.5f)) {
+                        requestFrame()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.Minus -> {
+                    if (host.zoomByStep(-1.5f)) {
+                        requestFrame()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.Zero -> {
+                    if (host.resetZoom()) {
+                        requestFrame()
+                        context.toast("Zoom reset (0)")
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.Z -> {
                     val next = !prefs.desktopCursorPanMode().get()
                     prefs.desktopCursorPanMode().set(next)
                     eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = next
@@ -532,7 +721,7 @@ fun DesktopReaderScreen(
                     context.toast(if (next) "Hover-pan zoom: On (Z)" else "Hover-pan zoom: Off (Z)")
                     true
                 }
-                state.dialog == null && key == Key.U -> {
+                key == Key.U -> {
                     val currentModel = prefs.imageUpscalerModel().get()
                     val nextModel = if (currentModel == chimahon.upscaler.UpscalerModel.OFF) {
                         chimahon.upscaler.UpscalerModel.HOSHI_RESUNET_2X
@@ -543,14 +732,49 @@ fun DesktopReaderScreen(
                     context.toast("Upscaler: ${if (nextModel == chimahon.upscaler.UpscalerModel.OFF) "Off" else "Hoshi Kanji 2x"}")
                     true
                 }
-                state.dialog == null && key == Key.N -> {
+                key == Key.MoveHome -> {
+                    if (vm.state.value.currentChapter?.pages?.isNotEmpty() == true) {
+                        activity.moveToPageIndex(0)
+                        context.toast("First page")
+                        true
+                    } else {
+                        false
+                    }
+                }
+                key == Key.MoveEnd -> {
+                    val lastIdx = (vm.state.value.currentChapter?.pages?.size ?: 0) - 1
+                    if (lastIdx >= 0) {
+                        activity.moveToPageIndex(lastIdx)
+                        context.toast("Last page")
+                        true
+                    } else {
+                        false
+                    }
+                }
+                !ocrPopupVisible && key == Key.Copy -> {
+                    scope.launch(Dispatchers.IO) {
+                        val bmp = vm.getCurrentPageBitmap(null)
+                        val copied = bmp != null && runCatching {
+                            Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                                ImageTransferable(bmp.image()),
+                                null,
+                            )
+                            true
+                        }.getOrDefault(false)
+                        withContext(Dispatchers.Main) {
+                            context.toast(if (copied) "Page copied to clipboard" else "Could not copy page")
+                        }
+                    }
+                    true
+                }
+                key == Key.N -> {
                     scope.launch {
                         vm.loadNextChapter()
                         activity.moveToPageIndex(0)
                     }
                     true
                 }
-                state.dialog == null && key == Key.P -> {
+                key == Key.P -> {
                     scope.launch {
                         vm.loadPreviousChapter()
                         activity.moveToPageIndex(0)
@@ -804,10 +1028,45 @@ fun DesktopReaderScreen(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerHoverIcon(if (cursorHidden) blankPointerIcon else PointerIcon.Default)
                     .onSizeChanged { host.layout(it.width, it.height) }
                     .desktopTouchInput(
                         host.viewHost,
                         onEvent = requestFrame,
+                        onPointerActivity = {
+                            lastPointerMoveMs = System.currentTimeMillis()
+                            if (cursorHidden) cursorHidden = false
+                        },
+                        onSecondaryClick = {
+                            if (ocrPopupVisible) {
+                                if (ocrPopupDesktopController.dismissTopmost?.invoke() != true) {
+                                    ocrPopupVisible = false
+                                    clearActiveOcrBlock()
+                                }
+                            } else {
+                                activity.toggleMenu()
+                            }
+                            true
+                        },
+                        onTertiaryClick = {
+                            val activeView = host.findActiveOcrImageView()
+                            if (activeView != null && activeView.isZoomedIn()) {
+                                host.resetZoom()
+                            } else {
+                                val nextDouble = !vm.state.value.doublePages
+                                vm.setDoublePages(nextDouble)
+                                context.toast(if (nextDouble) "Page layout: Double Page" else "Page layout: Single Page")
+                            }
+                            true
+                        },
+                        onMouseBack = {
+                            host.key(Key.VolumeDown)
+                            true
+                        },
+                        onMouseForward = {
+                            host.key(Key.VolumeUp)
+                            true
+                        },
                         onScrollAt = { deltaY, x, y, isCtrlPressed, eventTime ->
                             if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
                                 false
@@ -985,7 +1244,10 @@ fun DesktopReaderScreen(
             ReaderPageIndicator(
                 currentPage = state.currentPageText.ifEmpty { "${state.currentPage.coerceAtLeast(1)}" },
                 totalPages = pages.size,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .clickable(enabled = pages.size > 1) { showGoToPageDialog = true },
             )
         }
 
@@ -1192,7 +1454,201 @@ fun DesktopReaderScreen(
                 titleId = vm.state.value.manga?.id?.toString(),
             )
         }
+
+        // Subtle 2dp bottom-edge reading progress hairline when menu is hidden.
+        if (!state.menuVisible && pages.size > 1 && state.currentPage > 0) {
+            val fraction = (state.currentPage.toFloat() / pages.size.toFloat()).coerceIn(0f, 1f)
+            val isRtl = currentViewer is eu.kanade.tachiyomi.ui.reader.viewer.pager.R2LPagerViewer
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(Color.White.copy(alpha = 0.08f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(if (isRtl) Alignment.CenterEnd else Alignment.CenterStart)
+                        .fillMaxWidth(fraction)
+                        .height(2.dp)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                )
+            }
+        }
+
+        if (showGoToPageDialog) {
+            DesktopGoToPageDialog(
+                currentPage = state.currentPage.coerceAtLeast(1),
+                totalPages = pages.size.coerceAtLeast(1),
+                onDismiss = { showGoToPageDialog = false },
+                onJump = { targetPage ->
+                    showGoToPageDialog = false
+                    activity.moveToPageIndex((targetPage - 1).coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+                },
+            )
+        }
+
+        if (showShortcutsHelp) {
+            DesktopShortcutsHelpDialog(
+                onDismiss = { showShortcutsHelp = false },
+            )
+        }
     }
+}
+
+@Composable
+private fun DesktopGoToPageDialog(
+    currentPage: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onJump: (Int) -> Unit,
+) {
+    var input by remember { mutableStateOf(currentPage.toString()) }
+    val focusRequester = remember { FocusRequester() }
+    val parsed = input.trim().toIntOrNull()
+    val valid = parsed != null && parsed in 1..totalPages
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Go to page") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { text -> input = text.filter { it.isDigit() } },
+                label = { Text("Page (1–$totalPages)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { parsed?.takeIf { valid }?.let(onJump) },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = { parsed?.takeIf { valid }?.let(onJump) },
+            ) {
+                Text("Jump")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun DesktopShortcutsHelpDialog(
+    onDismiss: () -> Unit,
+) {
+    val sections = remember {
+        listOf(
+            "Navigation" to listOf(
+                "← / → / J / K / Space" to "Turn pages",
+                "[ / ]  or  Mouse 4 / 5" to "Previous / Next page",
+                "N / P" to "Next / Previous chapter",
+                "Home / End" to "First / Last page",
+                "G  or  Click page pill" to "Go to page…",
+                "B" to "Toggle chapter bookmark",
+                "Ctrl + C" to "Copy current page image",
+                "M  or  Right-Click" to "Toggle reader menu",
+                "F / F11" to "Toggle fullscreen",
+                "Alt + ←  or  Mouse 4" to "Navigate back (outside reader)",
+            ),
+            "View & Zoom" to listOf(
+                "Mouse Wheel" to "Smooth cursor zoom",
+                "+ / - / 0" to "Zoom in / out / reset",
+                "Middle-Click" to "Reset zoom (or toggle double-page)",
+                "Z" to "Toggle hover-pan zoom",
+                "D" to "Toggle double-page spread",
+                "S" to "Shift double-page offset",
+                "C" to "Toggle auto crop borders",
+                "U" to "Toggle GPU 2x upscaler",
+            ),
+            "OCR & Anki Mining" to listOf(
+                "Shift + Hover" to "Instant dictionary lookup",
+                "O" to "Toggle OCR overlay",
+                "T" to "Toggle OCR box outlines",
+                "R" to "Region crop re-OCR",
+                "/  or  Ctrl+F" to "Search chapter OCR text",
+                "A / Enter (in popup)" to "Mine current entry to Anki",
+                "W (in popup)" to "Play / replay word audio",
+                "E (in popup)" to "Open existing note in Anki",
+                "↑ / ↓ (in popup)" to "Next / previous dictionary entry",
+                "Esc" to "Dismiss popup / dialog",
+                "? / H" to "Show / hide this shortcuts sheet",
+            ),
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Desktop Shortcuts") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                sections.forEachIndexed { idx, (header, items) ->
+                    if (idx > 0) HorizontalDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = header,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        items.forEach { (keys, desc) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                ) {
+                                    Text(
+                                        text = keys,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
 }
 
 private data class DesktopOcrPopupState(
@@ -1313,6 +1769,10 @@ private class ReaderHost(
     fun stopCursorPan() {
         findActiveOcrImageView()?.stopCursorPan()
     }
+
+    fun resetZoom(): Boolean = findActiveOcrImageView()?.resetZoomSmooth() == true
+
+    fun zoomByStep(steps: Float): Boolean = findActiveOcrImageView()?.zoomByStep(steps) == true
 
     fun hoverAt(x: Float, y: Float, isShiftPressed: Boolean, cursorPanMode: Boolean, eventTime: Long): Boolean {
         val viewer = getViewer() ?: return false

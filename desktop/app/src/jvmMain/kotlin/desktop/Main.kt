@@ -27,6 +27,12 @@ import androidx.compose.ui.LocalSystemTheme
 import androidx.compose.ui.SystemTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isBackPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -71,6 +77,15 @@ import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+
+/** Shared live window title updated by active desktop screens (e.g. reader). */
+object DesktopWindowTitle {
+    var title by mutableStateOf("Chimahon")
+
+    fun reset() {
+        title = "Chimahon"
+    }
+}
 
 /**
  * Desktop entry point: boots the real Chimahon dependency graph and hosts the
@@ -124,10 +139,45 @@ fun main(args: Array<String>) {
     application {
         val awtScale = currentAwtDisplayScale()
         val windowScaleFactor = if (uiScaleOverride != null && awtScale <= 1.05f) uiScaleOverride else 1f
+        val windowPrefs = remember { app.getSharedPreferences("desktop_window", 0) }
+        val savedWidth = remember {
+            windowPrefs.getFloat("width_dp", 1100f * windowScaleFactor).coerceIn(640f, 3840f)
+        }
+        val savedHeight = remember {
+            windowPrefs.getFloat("height_dp", 800f * windowScaleFactor).coerceIn(480f, 2160f)
+        }
+        val savedPlacement = remember {
+            when (windowPrefs.getString("placement", "floating")) {
+                "maximized" -> WindowPlacement.Maximized
+                else -> WindowPlacement.Floating
+            }
+        }
         val windowState = rememberWindowState(
-            width = (1100f * windowScaleFactor).dp,
-            height = (800f * windowScaleFactor).dp,
+            placement = savedPlacement,
+            width = savedWidth.dp,
+            height = savedHeight.dp,
         )
+        LaunchedEffect(windowState.size, windowState.placement) {
+            delay(400)
+            val placementName = when (windowState.placement) {
+                WindowPlacement.Maximized -> "maximized"
+                WindowPlacement.Fullscreen -> return@LaunchedEffect
+                WindowPlacement.Floating -> "floating"
+            }
+            windowPrefs.edit()
+                .putString("placement", placementName)
+                .apply {
+                    if (windowState.placement == WindowPlacement.Floating) {
+                        val w = windowState.size.width.value
+                        val h = windowState.size.height.value
+                        if (w >= 640f && h >= 480f) {
+                            putFloat("width_dp", w)
+                            putFloat("height_dp", h)
+                        }
+                    }
+                }
+                .apply()
+        }
         val toggleFullscreen = {
             windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
                 WindowPlacement.Floating
@@ -137,7 +187,7 @@ fun main(args: Array<String>) {
         }
         Window(
             onCloseRequest = ::exitApplication,
-            title = "Chimahon Desktop",
+            title = DesktopWindowTitle.title,
             state = windowState,
         ) {
             LaunchedEffect(window) {
@@ -242,6 +292,30 @@ fun main(args: Array<String>) {
                                 disposeSteps = true,
                             ),
                         ) { navigator ->
+                            // Global desktop shortcuts active outside the reader too:
+                            // F11 toggles fullscreen anywhere; Alt+Left navigates back.
+                            DisposableEffect(navigator) {
+                                desktop.input.DesktopReaderInput.globalKeyHandler = { key ->
+                                    when (key) {
+                                        Key.F11 -> {
+                                            toggleFullscreen()
+                                            true
+                                        }
+                                        Key.Back -> {
+                                            if (navigator.canPop) {
+                                                navigator.pop()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                onDispose {
+                                    desktop.input.DesktopReaderInput.globalKeyHandler = null
+                                }
+                            }
                             // Upstream code opens readers via ReaderActivity/NovelReaderActivity
                             // + startActivity; push a Voyager screen so exit pops back cleanly.
                             DisposableEffect(navigator) {
@@ -348,7 +422,27 @@ fun main(args: Array<String>) {
                             if (!startExtensions && !startOmakase && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
                                 ShowDesktopOnboarding(navigator)
                             }
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(navigator) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                                val change = event.changes.firstOrNull() ?: continue
+                                                if (
+                                                    event.type == PointerEventType.Press &&
+                                                    !change.isConsumed &&
+                                                    (event.button == PointerButton.Back || event.buttons.isBackPressed) &&
+                                                    navigator.canPop
+                                                ) {
+                                                    navigator.pop()
+                                                    change.consume()
+                                                }
+                                            }
+                                        }
+                                    },
+                            ) {
                                 DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
                             }
