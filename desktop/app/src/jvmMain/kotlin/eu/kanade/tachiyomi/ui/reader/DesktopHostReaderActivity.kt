@@ -101,7 +101,7 @@ class ReaderActivity : Activity() {
         }
         val currentChapter = viewModel.state.value.currentChapter
         if (doublePages) {
-            val currentPage = viewModel.state.value.currentPage
+            val currentPage = viewModel.state.value.currentPage.coerceAtLeast(0)
             viewer.config.shiftDoublePage = (
                 currentPage + (currentChapter?.pages?.take(currentPage)?.count { it.fullPage || it.isolatedPage } ?: 0)
                 ) % 2 != 0

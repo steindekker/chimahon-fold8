@@ -523,6 +523,31 @@ class AnkiConnectBridge(
             }
         }
 
+    override suspend fun getNoteFields(noteId: Long): Map<String, String> = withContext(Dispatchers.IO) {
+        if (noteId <= 0L) return@withContext emptyMap()
+        try {
+            val infos = invoke(
+                "notesInfo",
+                buildJsonObject {
+                    put("notes", buildJsonArray { add(JsonPrimitive(noteId)) })
+                },
+            ) as? JsonArray ?: return@withContext emptyMap()
+            val noteObj = infos.firstOrNull() as? JsonObject ?: return@withContext emptyMap()
+            val fieldsObj = noteObj["fields"] as? JsonObject ?: return@withContext emptyMap()
+            buildMap {
+                for ((name, rawField) in fieldsObj) {
+                    val value = (rawField as? JsonObject)?.get("value")?.jsonPrimitive?.contentOrNull ?: continue
+                    put(name, value)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "getNoteFields", e)
+            emptyMap()
+        }
+    }
+
     override suspend fun addNote(
         deckName: String,
         modelName: String,

@@ -81,6 +81,13 @@ endif()
 
 add_library(desktop_sqlite_amalgamation STATIC "${CHIMAHON_CPP}/sqlite/sqlite3.c")
 target_include_directories(desktop_sqlite_amalgamation PUBLIC "${CHIMAHON_CPP}/sqlite")
+# Keep all sqlite3_* symbols private to word_audio_jni so they never interpose
+# with sqlite-jdbc's bundled SQLite on Linux/macOS (which otherwise deadlocks
+# sqlite3_open/close when both libraries are loaded in the same JVM process).
+set_target_properties(desktop_sqlite_amalgamation PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
 target_compile_definitions(desktop_sqlite_amalgamation PUBLIC
     SQLITE_THREADSAFE=1
     SQLITE_ENABLE_DESERIALIZE=1
@@ -102,6 +109,11 @@ target_compile_definitions(desktop_sqlite_amalgamation PUBLIC
 add_library(word_audio_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/word_audio_desktop.cpp")
 target_include_directories(word_audio_jni PRIVATE ${JNI_INCLUDE_DIRS})
 target_link_libraries(word_audio_jni PRIVATE desktop_sqlite_amalgamation)
+set_target_properties(word_audio_jni PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
 
 add_library(chimahon_screenai_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/screenai_jni.cpp")
 target_include_directories(chimahon_screenai_jni PRIVATE ${JNI_INCLUDE_DIRS})
@@ -116,6 +128,6 @@ if(MINGW)
     set_target_properties(dictionary_core word_audio_jni chimahon_screenai_jni PROPERTIES PREFIX "")
 elseif(UNIX AND NOT APPLE)
     target_link_options(dictionary_core PRIVATE -static-libgcc -static-libstdc++)
-    target_link_options(word_audio_jni PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(word_audio_jni PRIVATE -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
     target_link_options(chimahon_screenai_jni PRIVATE -static-libgcc -static-libstdc++)
 endif()

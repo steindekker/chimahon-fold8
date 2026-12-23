@@ -56,9 +56,12 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     Injekt.importModule(SYDomainModule())
     Injekt.importModule(AppModule(application))
 
-    // Restore the Anki backend settings (AnkiDroid, compatible fork, or Desktop AnkiConnect).
+    // Restore the Anki backend settings (defaulting to AnkiConnect on desktop).
     try {
         val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
+        if (!dictPrefs.ankiAppPackage().isSet()) {
+            dictPrefs.ankiAppPackage().set(chimahon.anki.AnkiAppSelection.ANKI_CONNECT_PACKAGE)
+        }
         chimahon.anki.AnkiAppSelection.packageName = dictPrefs.ankiAppPackage().get()
         chimahon.anki.AnkiAppSelection.ankiConnectUrl = dictPrefs.ankiConnectUrl().get()
     } catch (t: Throwable) {

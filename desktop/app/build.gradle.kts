@@ -1063,7 +1063,7 @@ tasks.register<Sync>("prepareRelease") {
     // place it at <root>/assets/client_secrets.json (see AssetManager).
     from(mihonDir().resolve("app/src/main/assets")) {
         into("res/assets")
-        include("client_secrets.json")
+        include("client_secrets.json", "lapis/**")
     }
     // Dictionary rendering assets (base.css etc.) live in the chimahon module.
     from(mihonDir().resolve("chimahon/src/main/assets")) {
