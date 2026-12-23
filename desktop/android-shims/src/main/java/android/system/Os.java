@@ -6,6 +6,8 @@ import java.nio.ByteBuffer;
 
 /** Desktop Android runtime leaf: POSIX Os surface. */
 public final class Os {
+    private Os() { }
+
     public static StructStat fstat(FileDescriptor fd) throws ErrnoException {
         return new StructStat();
     }
@@ -22,6 +24,14 @@ public final class Os {
 
     public static int read(FileDescriptor fd, ByteBuffer buffer) throws ErrnoException, IOException {
         return -1;
+    }
+
+    public static void setenv(String name, String value, boolean overwrite) throws ErrnoException {
+        // Desktop JVM does not mutate POSIX process env; QNN ADSP paths are Android-only.
+    }
+
+    public static String getenv(String name) {
+        return System.getenv(name);
     }
 
     public static class ErrnoException extends Exception {

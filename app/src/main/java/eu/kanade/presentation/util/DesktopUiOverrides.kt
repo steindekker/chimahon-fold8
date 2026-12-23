@@ -86,6 +86,8 @@ class MangaScreenParams(
     val onOcrChapters: ((List<ChapterList.Item>) -> Unit)?,
     val onExportMokuro: ((ChapterList.Item) -> Unit)?,
     val onClickMangaStats: (() -> Unit)?,
+    val isHidden: Boolean = false,
+    val onToggleHiddenClicked: (() -> Unit)? = null,
 )
 
 /**

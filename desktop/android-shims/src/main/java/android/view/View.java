@@ -737,6 +737,14 @@ public class View {
 
     public boolean isLayoutRequested() { return layoutRequested; }
 
+    public boolean onHoverEvent(MotionEvent event) { return false; }
+
+    public boolean dispatchGenericMotionEvent(MotionEvent event) { return onGenericMotionEvent(event); }
+
+    public boolean onGenericMotionEvent(MotionEvent event) { return false; }
+
+    public boolean onCheckIsTextEditor() { return false; }
+
     public ViewPropertyAnimator animate() {
         return new ViewPropertyAnimator(this);
     }

@@ -137,6 +137,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
 
     var ocrPopupState by remember { mutableStateOf<DesktopOcrPopupState?>(null) }
     var ocrPopupVisible by remember { mutableStateOf(false) }
+    val ocrPopupDesktopController = remember { eu.kanade.tachiyomi.ui.reader.viewer.OcrPopupDesktopController() }
     var ocrSelectionPanelState by remember { mutableStateOf<OcrSelectionPanelState?>(null) }
     var ocrRegionSelecting by remember { mutableStateOf(false) }
     var ocrRegionScanning by remember { mutableStateOf(false) }
@@ -474,7 +475,15 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     true
                 }
                 ocrPopupVisible && key == Key.Escape -> {
-                    ocrPopupVisible = false
+                    if (ocrPopupDesktopController.dismissTopmost?.invoke() != true) {
+                        ocrPopupVisible = false
+                        clearActiveOcrBlock()
+                        frameTick++
+                    }
+                    true
+                }
+                ocrPopupVisible && (key == Key.A || key == Key.Enter) -> {
+                    ocrPopupDesktopController.mineCurrentEntry?.invoke()
                     true
                 }
                 ocrPopupVisible && (key == Key.DirectionUp || key == Key.PageUp) -> {
@@ -483,6 +492,43 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 }
                 ocrPopupVisible && (key == Key.DirectionDown || key == Key.PageDown) -> {
                     ocrNativeNavigate?.invoke(1)
+                    true
+                }
+                state.dialog == null && key == Key.O -> {
+                    toggleOcrFromReader()
+                    true
+                }
+                state.dialog == null && key == Key.Z -> {
+                    val next = !prefs.desktopCursorPanMode().get()
+                    prefs.desktopCursorPanMode().set(next)
+                    eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = next
+                    if (!next) host.stopCursorPan()
+                    context.toast(if (next) "Hover-pan zoom: On (Z)" else "Hover-pan zoom: Off (Z)")
+                    true
+                }
+                state.dialog == null && key == Key.U -> {
+                    val currentModel = prefs.imageUpscalerModel().get()
+                    val nextModel = if (currentModel == chimahon.upscaler.UpscalerModel.OFF) {
+                        chimahon.upscaler.UpscalerModel.HOSHI_RESUNET_2X
+                    } else {
+                        chimahon.upscaler.UpscalerModel.OFF
+                    }
+                    prefs.imageUpscalerModel().set(nextModel)
+                    context.toast("Upscaler: ${if (nextModel == chimahon.upscaler.UpscalerModel.OFF) "Off" else "Hoshi Kanji 2x"}")
+                    true
+                }
+                state.dialog == null && key == Key.N -> {
+                    scope.launch {
+                        vm.loadNextChapter()
+                        activity.moveToPageIndex(0)
+                    }
+                    true
+                }
+                state.dialog == null && key == Key.P -> {
+                    scope.launch {
+                        vm.loadPreviousChapter()
+                        activity.moveToPageIndex(0)
+                    }
                     true
                 }
                 else -> host.key(key)
@@ -726,9 +772,25 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     .desktopTouchInput(
                         host.viewHost,
                         onEvent = { frameTick++ },
-                        onScroll = { delta ->
-                            host.wheel(delta)
-                            true
+                        onScrollAt = { deltaY, x, y, isCtrlPressed, eventTime ->
+                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
+                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = prefs.desktopCursorPanMode().get()
+                            if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
+                                false
+                            } else {
+                                host.wheelAt(deltaY, x, y, isCtrlPressed, eventTime)
+                                true
+                            }
+                        },
+                        onHover = { x, y, isShiftPressed, eventTime ->
+                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
+                            val cursorPan = prefs.desktopCursorPanMode().get()
+                            eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = cursorPan
+                            if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
+                                false
+                            } else {
+                                host.hoverAt(x, y, isShiftPressed, cursorPan, eventTime)
+                            }
                         },
                     ),
             ) {
@@ -1066,6 +1128,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 onCropTriggered = null,
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
+                desktopController = ocrPopupDesktopController,
                 onNativeNavigateReady = { ocrNativeNavigate = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
@@ -1184,6 +1247,68 @@ private class ReaderHost(
     fun relayout() = viewHost.relayout()
 
     fun render(skiaCanvas: org.jetbrains.skia.Canvas, w: Int, h: Int) = viewHost.render(skiaCanvas, w, h)
+
+    private fun activeOcrImageView(x: Float? = null, y: Float? = null): eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? {
+        val viewer = getViewer() ?: return null
+        var fallback: eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? = null
+        val loc = IntArray(2)
+        fun findRecursive(v: View): eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView? {
+            if (v.visibility != View.VISIBLE) return null
+            if (v is eu.kanade.tachiyomi.ui.reader.viewer.OcrSubsamplingImageView && v.width > 0 && v.height > 0) {
+                if (x == null || y == null) return v
+                v.getLocationInWindow(loc)
+                if (x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height) {
+                    return v
+                }
+                if (fallback == null) fallback = v
+            }
+            if (v is ViewGroup) {
+                for (i in v.childCount - 1 downTo 0) {
+                    findRecursive(v.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+        return findRecursive(viewer.getView()) ?: fallback
+    }
+
+    fun stopCursorPan() {
+        activeOcrImageView()?.stopCursorPan()
+    }
+
+    fun hoverAt(x: Float, y: Float, isShiftPressed: Boolean, cursorPanMode: Boolean, eventTime: Long): Boolean {
+        val iv = activeOcrImageView(x, y) ?: return false
+        val loc = IntArray(2)
+        iv.getLocationInWindow(loc)
+        val localX = x - loc[0]
+        val localY = y - loc[1]
+        var handled = false
+        if (cursorPanMode && iv.isZoomedIn()) {
+            handled = iv.handleCursorPanHover(localX, localY) || handled
+        }
+        if (isShiftPressed) {
+            handled = iv.handleShiftHover(localX, localY, eventTime) || handled
+        }
+        return handled
+    }
+
+    fun wheelAt(delta: Float, x: Float, y: Float, isCtrlPressed: Boolean, eventTime: Long) {
+        val iv = activeOcrImageView(x, y)
+        val viewer = getViewer()
+        val vScroll = -delta
+        if (iv != null && viewer is PagerViewer && (isCtrlPressed || iv.isZoomedIn() || eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode)) {
+            val loc = IntArray(2)
+            iv.getLocationInWindow(loc)
+            val localX = x - loc[0]
+            val localY = y - loc[1]
+            if (isCtrlPressed || eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode) {
+                if (iv.zoomByWheel(vScroll, localX, localY, eventTime)) return
+            } else if (iv.isZoomedIn()) {
+                if (iv.panVerticallyByWheel(vScroll)) return
+            }
+        }
+        wheel(delta)
+    }
 
     fun wheel(delta: Float) {
         val rotation = if (delta > 0f) 1 else if (delta < 0f) -1 else 0

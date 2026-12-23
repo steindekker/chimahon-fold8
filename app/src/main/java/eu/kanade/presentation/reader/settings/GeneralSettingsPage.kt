@@ -5,7 +5,16 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import chimahon.upscaler.HostAcceleratorClient
+import chimahon.upscaler.UpscalerModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import eu.kanade.tachiyomi.util.system.hasDisplayCutout
@@ -31,9 +40,16 @@ private val flashColors = listOf(
     MR.strings.pref_flash_style_white_black to ReaderPreferences.FlashColor.WHITE_BLACK,
 )
 
+private val upscalerModels = listOf(
+    MR.strings.pref_image_upscaler_off to UpscalerModel.OFF,
+    MR.strings.pref_image_upscaler_hoshi_resunet to UpscalerModel.HOSHI_RESUNET_2X,
+    MR.strings.pref_image_upscaler_illustrationjanai to UpscalerModel.ILLUSTRATIONJANAI_V3_2X,
+)
+
 @Composable
 internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
     val readerTheme by screenModel.preferences.readerTheme().collectAsState()
+    val upscalerModel by screenModel.preferences.imageUpscalerModel().collectAsState()
 
     val flashPageState by screenModel.preferences.flashOnPageChange().collectAsState()
 
@@ -55,6 +71,42 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
                 selected = readerTheme == value,
                 onClick = { screenModel.preferences.readerTheme().set(value) },
                 label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+
+    SettingsChipRow(MR.strings.pref_image_upscaler) {
+        val context = LocalContext.current
+        val isDesktopHost = remember { HostAcceleratorClient.isX86Environment() }
+        var hostCaps by remember { mutableStateOf<HostAcceleratorClient.Capabilities?>(null) }
+        LaunchedEffect(isDesktopHost) {
+            if (isDesktopHost) {
+                hostCaps = withContext(Dispatchers.IO) {
+                    HostAcceleratorClient.init(context)
+                    HostAcceleratorClient.capabilities()
+                }
+            }
+        }
+        val hostHoshiOnly = isDesktopHost &&
+            hostCaps?.upscale == true &&
+            hostCaps?.models == setOf(UpscalerModel.HOSHI_RESUNET_2X.name)
+        val visibleModels = if (hostHoshiOnly) {
+            upscalerModels.filter { (_, model) ->
+                model == UpscalerModel.OFF || model == UpscalerModel.HOSHI_RESUNET_2X || model == upscalerModel
+            }
+        } else {
+            upscalerModels
+        }
+        visibleModels.map { (labelRes, model) ->
+            val label = if ((isDesktopHost || hostCaps?.upscale == true) && model == UpscalerModel.HOSHI_RESUNET_2X) {
+                "HoshiKanji 2x (Host GPU)"
+            } else {
+                stringResource(labelRes)
+            }
+            FilterChip(
+                selected = upscalerModel == model,
+                onClick = { screenModel.preferences.imageUpscalerModel().set(model) },
+                label = { Text(label) },
             )
         }
     }

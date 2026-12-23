@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.graphics.PointF
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -18,7 +19,11 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalePriority
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -26,14 +31,22 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -156,6 +169,7 @@ class WebtoonViewer(
         recycler.useConfirmedSingleTap = isContinuous
         recycler.layoutManager = layoutManager
         recycler.adapter = adapter
+        scope.launch { MangaUpscaler.warmUp(activity, config.upscalerModel) }
         scope.launch {
             activity.viewModel.webtoonOcrUpdates.collectLatest { (chapterId, index) ->
                 for (childIndex in 0 until recycler.childCount) {
@@ -166,6 +180,10 @@ class WebtoonViewer(
         }
         recycler.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    MangaUpscaler.setUiBusy(newState != RecyclerView.SCROLL_STATE_IDLE)
+                }
+
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     onScrolled()
 
@@ -368,8 +386,17 @@ class WebtoonViewer(
      */
     override fun destroy() {
         super.destroy()
+        preloadUpscaleJob?.cancel()
+        preloadUpscaleJob = null
+        // Detach adapter so RecyclerView recycles attached and cached WebtoonPageHolders
+        // and cancels their active upscale/load/OCR jobs immediately.
+        recycler.adapter = null
+        MangaUpscaler.setUiBusy(false)
+        MangaUpscaler.cancelAllPending(activity.upscalerSessionId)
         scope.cancel()
     }
+
+    private var preloadUpscaleJob: Job? = null
 
     /**
      * Called from the RecyclerView listener when a [page] is marked as active. It notifies the
@@ -389,6 +416,52 @@ class WebtoonViewer(
             if (transitionChapter != null) {
                 logcat { "Requesting to preload chapter ${transitionChapter.chapter.chapter_number}" }
                 activity.requestPreloadChapter(transitionChapter)
+            }
+        }
+
+        scheduleUpscalePreload(pages, page.index)
+    }
+
+    private fun scheduleUpscalePreload(pages: List<ReaderPage>, currentIndex: Int) {
+        preloadUpscaleJob?.cancel()
+        val model = config.upscalerModel
+        if (model == UpscalerModel.OFF) return
+        preloadUpscaleJob = scope.launch {
+            // Wait briefly for scroll to settle and visible strips to upscale first
+            delay(350)
+            for (offset in 1..5) {
+                ensureActive()
+                val nextPage = pages.getOrNull(currentIndex + offset) ?: continue
+                val key = "${nextPage.chapter.chapter.id}_${nextPage.index}"
+                if (MangaUpscaler.isCached(activity, model, key)) continue
+                try {
+                    if (nextPage.stream == null) {
+                        val loader = nextPage.chapter.pageLoader
+                        if (loader != null) {
+                            withIOContext { loader.loadPage(nextPage) }
+                            withTimeoutOrNull(5000) {
+                                nextPage.statusFlow.first { it == Page.State.Ready || it is Page.State.Error }
+                            }
+                        }
+                    }
+                    ensureActive()
+                    val streamFn = nextPage.stream ?: continue
+                    val bytes = withIOContext {
+                        streamFn().use { it.readBytes() }
+                    }
+                    ensureActive()
+                    MangaUpscaler.upscaleEncodedImage(
+                        context = activity,
+                        inputBytes = bytes,
+                        model = model,
+                        cacheKey = key,
+                        priority = UpscalePriority.PREFETCH,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort preload; ignore IO errors
+                }
             }
         }
     }
@@ -605,7 +678,9 @@ class WebtoonViewer(
      * if the event was handled, false otherwise.
      */
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        val isDown = event.action == KeyEvent.ACTION_DOWN
         val isUp = event.action == KeyEvent.ACTION_UP
+        val noCommandModifiers = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
@@ -633,6 +708,25 @@ class WebtoonViewer(
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_PAGE_DOWN,
             -> if (isUp) scrollDown()
+
+            KeyEvent.KEYCODE_SPACE -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    if (event.isShiftPressed) scrollUp() else scrollDown()
+                }
+            }
+            KeyEvent.KEYCODE_J -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    scrollDown()
+                }
+            }
+            KeyEvent.KEYCODE_K -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    scrollUp()
+                }
+            }
             else -> return false
         }
         return true
@@ -643,6 +737,47 @@ class WebtoonViewer(
      * return true if the event was handled, false otherwise.
      */
     override fun handleGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_CLASS_POINTER != 0) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                -> {
+                    val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
+                    if (shiftHeld) {
+                        val scaleX = recycler.scaleX.coerceAtLeast(0.01f)
+                        val scaleY = recycler.scaleY.coerceAtLeast(0.01f)
+                        val loc = IntArray(2)
+                        for (i in 0 until recycler.childCount) {
+                            val child = recycler.getChildAt(i)
+                            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+                            child.getLocationOnScreen(loc)
+                            val localX = (event.rawX - loc[0]) / scaleX
+                            val localY = (event.rawY - loc[1]) / scaleY
+                            if (localX >= 0f && localX <= child.width && localY >= 0f && localY <= child.height) {
+                                holder.handleShiftHoverAtViewCoords(localX, localY, event.eventTime)
+                                break
+                            }
+                        }
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_SCROLL -> {
+                    val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
+                    if (ctrlHeld) {
+                        val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                        if (vScroll != 0.0f) {
+                            val loc = IntArray(2)
+                            frame.getLocationOnScreen(loc)
+                            val focusX = event.rawX - loc[0]
+                            val focusY = event.rawY - loc[1]
+                            return recycler.zoomByWheel(vScroll, focusX, focusY)
+                        }
+                    }
+                    // Plain mouse wheel falls through to RecyclerView's native smooth scrolling.
+                    return false
+                }
+            }
+        }
         return false
     }
 

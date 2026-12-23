@@ -60,6 +60,7 @@ import tachiyomi.core.common.util.system.flattenToString
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.roundToInt
 
 /**
  * A wrapper view for showing page image.
@@ -93,6 +94,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             field = value
             logcat { "OCR toggle: enabled=$value blocks=${ocrBlocks.size}" }
             if (!value) {
+                (pageView as? OcrSubsamplingImageView)?.cancelPendingHover()
                 activeOcrBlock = null
                 ocrLayoutCache = null
                 ocrPopupLookupString = null
@@ -189,6 +191,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     @CallSuper
     open fun onImageLoaded() {
+        clearFreezeFrame()
         onImageLoaded?.invoke()
         background = pageBackground
     }
@@ -419,6 +422,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    private data class PendingZoomRestore(
+        val normCenterX: Float,
+        val normCenterY: Float,
+        val oldScale: Float,
+        val oldWidth: Int,
+    )
+
+    private var freezeFrameView: AppCompatImageView? = null
+    private var pendingZoomRestore: PendingZoomRestore? = null
+
     fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config) {
         this.config = config
         if (isAnimated) {
@@ -430,7 +443,44 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Seamlessly replaces the displayed page with an upscaled [bitmap] without a black
+     * flicker frame, preserving the current view snapshot until the new bitmap is ready.
+     */
+    fun swapUpscaledBitmap(bitmap: android.graphics.Bitmap, config: Config) {
+        val ssiv = pageView as? SubsamplingScaleImageView
+        pendingZoomRestore = if (ssiv != null && ssiv.isReady && ssiv.sWidth > 0 && ssiv.sHeight > 0) {
+            val center = ssiv.center
+            if (center != null && ssiv.scale > ssiv.minScale * 1.02f) {
+                PendingZoomRestore(
+                    normCenterX = center.x / ssiv.sWidth.toFloat(),
+                    normCenterY = center.y / ssiv.sHeight.toFloat(),
+                    oldScale = ssiv.scale,
+                    oldWidth = ssiv.sWidth,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        // ImageSource.bitmap(...) loads synchronously in SubsamplingScaleImageView with no
+        // async tile-decode flicker frame, so capturing a full-resolution software snapshot of
+        // the view on the UI thread is unnecessary and causes ~150ms main-thread stutters on 4K.
+        clearFreezeFrame()
+        setImage(BitmapDrawable(resources, bitmap), config)
+    }
+
+    private fun clearFreezeFrame() {
+        freezeFrameView?.let { overlay ->
+            overlay.setImageDrawable(null)
+            overlay.isVisible = false
+        }
+    }
+
     fun recycle() = pageView?.let {
+        clearFreezeFrame()
+        pendingZoomRestore = null
         when (it) {
             is SubsamplingScaleImageView -> it.recycle()
             is AppCompatImageView -> it.dispose()
@@ -540,6 +590,34 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
     // KMK <--
 
+    fun isZoomedIn(): Boolean {
+        return (pageView as? OcrSubsamplingImageView)?.isZoomedIn() == true
+    }
+
+    fun zoomByWheel(vScroll: Float, viewX: Float, viewY: Float, eventTime: Long = -1L): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.zoomByWheel(vScroll, viewX - ssiv.left, viewY - ssiv.top, eventTime)
+    }
+
+    fun panVerticallyByWheel(vScroll: Float): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.panVerticallyByWheel(vScroll)
+    }
+
+    fun handleShiftHoverAtViewCoords(viewX: Float, viewY: Float, eventTime: Long): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.handleShiftHover(viewX - ssiv.left, viewY - ssiv.top, eventTime)
+    }
+
+    fun handleCursorPanHoverAtViewCoords(viewX: Float, viewY: Float): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.handleCursorPanHover(viewX - ssiv.left, viewY - ssiv.top)
+    }
+
+    fun stopCursorPan() {
+        (pageView as? OcrSubsamplingImageView)?.stopCursorPan()
+    }
+
     /**
      * Pans the image.
      * @param fn a function that computes the new center of the image
@@ -624,11 +702,20 @@ open class ReaderPageImageView @JvmOverloads constructor(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
                     setupZoom(config)
-                    val direction = pendingOnPageReadyDirection
-                    pendingOnPageReadyDirection = null
-                    when {
-                        direction != null -> onPageReady(direction)
-                        isVisibleOnScreen() -> onPageReady(true)
+                    val restore = pendingZoomRestore
+                    pendingZoomRestore = null
+                    if (restore != null && sWidth > 0 && sHeight > 0) {
+                        val targetScale = (restore.oldScale * (restore.oldWidth.toFloat() / sWidth))
+                            .coerceIn(minScale, maxScale)
+                        val targetCenter = PointF(restore.normCenterX * sWidth, restore.normCenterY * sHeight)
+                        setScaleAndCenter(targetScale, targetCenter)
+                    } else {
+                        val direction = pendingOnPageReadyDirection
+                        pendingOnPageReadyDirection = null
+                        when {
+                            direction != null -> onPageReady(direction)
+                            isVisibleOnScreen() -> onPageReady(true)
+                        }
                     }
                     this@ReaderPageImageView.onImageLoaded()
                 }
@@ -803,6 +890,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         if (ocrBlocks.isNotEmpty() || activeOcrBlock != null) {
             logcat { "OCR clear: blocks=${ocrBlocks.size} active=${activeOcrBlock != null}" }
         }
+        (pageView as? OcrSubsamplingImageView)?.cancelPendingHover()
         ocrBlocks = emptyList()
         activeOcrBlock = null
         activeOcrCharOffset = 0
@@ -992,6 +1080,67 @@ open class ReaderPageImageView @JvmOverloads constructor(
         return true
     }
 
+    internal fun resolveOcrCharOffset(
+        block: OcrTextBlock,
+        viewX: Float,
+        viewY: Float,
+    ): Int? {
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return null
+        return getCharOffset(block, viewX, viewY, ssiv)
+    }
+
+    /**
+     * Handle Yomitan-style Shift-hover on an OCR block at a resolved [charOffset].
+     * Unlike [handleOcrTap], hovering over the already-active character is a no-op
+     * (never dismisses the popup).
+     */
+    internal fun handleOcrHover(
+        block: OcrTextBlock,
+        charOffset: Int,
+        viewX: Float,
+        viewY: Float,
+    ): Boolean {
+        if (!ocrEnabled) return false
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return false
+        if (charOffset !in block.fullText.indices) return false
+        val hoveredChar = block.fullText[charOffset]
+        if (!isLookupStartChar(hoveredChar)) return false
+
+        if (activeOcrBlock == block && activeOcrCharOffset == charOffset) {
+            return true
+        }
+
+        val lookupString = block.extractLookupString(charOffset, ocrWholeWordScan(block))
+        if (lookupString.isBlank()) return false
+
+        if (activeOcrBlock != block) {
+            activeOcrBlock = block
+            ocrLayoutCache = null
+        }
+        activeOcrCharOffset = charOffset
+        activeOcrMatchedCount = 0
+        ocrPopupLookupString = lookupString
+        ssiv.invalidate()
+
+        val sentenceText = block.orderedDisplayText
+        val sentenceOffset = block.toOrderedOffset(charOffset)
+        val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
+
+        onShowOcrPopup?.invoke(
+            lookupString,
+            sentenceText,
+            sentenceOffset,
+            anchorBounds.left,
+            anchorBounds.top,
+            anchorBounds.width(),
+            anchorBounds.height(),
+            block.vertical,
+            null,
+            block,
+        )
+        return true
+    }
+
     /**
      * Whether the tap lookup for [block] should expand to the whole word, per
      * the profile's scan resolution (empty = derive from the block's language).
@@ -1138,6 +1287,64 @@ open class ReaderPageImageView @JvmOverloads constructor(
         LEFT,
         CENTER,
         RIGHT,
+    }
+
+    companion object {
+        /**
+         * Computes integer pixel crop bounds `[left, top, cropWidth, cropHeight]` for a bitmap
+         * of size [width]x[height] from normalized `[0..1]` crop coordinates, or `null` if no
+         * cropping is needed (or dimensions are invalid).
+         */
+        internal fun computeCropPixelBounds(
+            width: Int,
+            height: Int,
+            normLeft: Float,
+            normTop: Float,
+            normRight: Float,
+            normBottom: Float,
+        ): IntArray? {
+            if (width <= 0 || height <= 0) return null
+            if (!normLeft.isFinite() || !normTop.isFinite() || !normRight.isFinite() || !normBottom.isFinite()) {
+                return null
+            }
+            val left = (normLeft * width).roundToInt().coerceIn(0, width - 1)
+            val top = (normTop * height).roundToInt().coerceIn(0, height - 1)
+            val right = (normRight * width).roundToInt().coerceIn(left + 1, width)
+            val bottom = (normBottom * height).roundToInt().coerceIn(top + 1, height)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (left == 0 && top == 0 && cropW == width && cropH == height) {
+                return null
+            }
+            return intArrayOf(left, top, cropW, cropH)
+        }
+
+        /**
+         * Crops [bitmap] to the normalized [cropRect] (in `[0..1]` coordinates).
+         * Returns a newly allocated cropped [android.graphics.Bitmap] and recycles [bitmap]
+         * when cropping occurs, or returns [bitmap] unchanged if [cropRect] covers the full image.
+         */
+        fun cropBitmap(bitmap: android.graphics.Bitmap, cropRect: RectF): android.graphics.Bitmap {
+            val bounds = computeCropPixelBounds(
+                width = bitmap.width,
+                height = bitmap.height,
+                normLeft = cropRect.left,
+                normTop = cropRect.top,
+                normRight = cropRect.right,
+                normBottom = cropRect.bottom,
+            ) ?: return bitmap
+            val cropped = android.graphics.Bitmap.createBitmap(
+                bitmap,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+            )
+            if (cropped !== bitmap) {
+                bitmap.recycle()
+            }
+            return cropped
+        }
     }
 }
 

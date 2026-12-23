@@ -45,8 +45,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
@@ -318,6 +320,8 @@ fun DictionaryEntryCompose(
     historyCardStates: MutableMap<Int, NativeCardUiState>? = null,
     modifier: Modifier = Modifier,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
+    onExplainTerm: ((Int) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
     onTabSelect: ((Int) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -749,8 +753,9 @@ fun DictionaryEntryCompose(
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
                             NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
+                                onAnkiLookup, onAnkiQuickAdd, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
                                 accent, onBg,
+                                onExplainTerm = onExplainTerm,
                                 onTextSelectionActiveChange = { active ->
                                     activeSelectionCards = if (active) {
                                         activeSelectionCards + index
@@ -1180,6 +1185,37 @@ private fun PopupActionButton(
  * from [DictionaryGroup.dictName], not the display title, matching the WebView's export key.
  */
 @Composable
+internal fun TermCardExplainAction(
+    resultIndex: Int,
+    onExplainTerm: (Int) -> Unit,
+    onBg: Color,
+    buttonSize: androidx.compose.ui.unit.Dp = 28.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    buttonColor: Color? = null,
+) {
+    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
+    val explainAction = rememberUpdatedState { onExplainTerm(resultIndex) }
+    val onClick = remember { { explainAction.value() } }
+    PopupActionButton(
+        onClick = onClick,
+        onBg = onBg,
+        modifier = Modifier.size(buttonSize),
+    ) { highlighted ->
+        val iconTint by animateColorAsState(
+            targetValue = if (highlighted) onBg else restingTint,
+            animationSpec = tween(durationMillis = 180),
+            label = "aiExplainTint",
+        )
+        Icon(
+            imageVector = Icons.Outlined.AutoAwesome,
+            contentDescription = "Explain in context",
+            tint = iconTint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
 internal fun TermCardAnkiActions(
     resultIndex: Int,
     expression: String,
@@ -1188,6 +1224,7 @@ internal fun TermCardAnkiActions(
     onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
     onBg: Color,
     popupSelection: String? = null,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
     hideAdd: Boolean = false,
     hideOpen: Boolean = false,
     buttonSize: androidx.compose.ui.unit.Dp = 28.dp,
@@ -1197,14 +1234,22 @@ internal fun TermCardAnkiActions(
     val alreadyAdded = expression in LocalExistingExpressions.current
     val pending = expression in LocalPendingAnkiExpressions.current
     val showAdd = !hideAdd && (!alreadyAdded || dupAction != "prevent")
-    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
+    val quickAddAction = rememberUpdatedState {
+        if (onAnkiQuickAdd != null) {
+            onAnkiQuickAdd(resultIndex, null, selectedDict, popupSelection)
+        } else {
+            onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false)
+        }
+    }
+    val optionsAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
     val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
-    val onAdd = remember { { addAction.value() } }
+    val onQuickAdd = remember { { quickAddAction.value() } }
+    val onOptions = remember { { optionsAction.value() } }
     val onOpen = remember { { openAction.value() } }
     val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
     if (showAdd) {
         PopupActionButton(
-            onClick = onAdd,
+            onClick = onQuickAdd,
             enabled = !pending,
             active = pending,
             onBg = onBg,
@@ -1235,11 +1280,29 @@ internal fun TermCardAnkiActions(
             }
             Icon(
                 imageVector = if (alreadyAdded) Icons.Outlined.Check else Icons.Outlined.Add,
-                contentDescription = null,
+                contentDescription = if (alreadyAdded) "Already in Anki" else "Add to Anki",
                 tint = iconTint,
                 modifier = Modifier
                     .size(iconSize)
                     .alpha(pulseAlpha),
+            )
+        }
+        PopupActionButton(
+            onClick = onOptions,
+            enabled = !pending,
+            onBg = onBg,
+            modifier = Modifier.size(buttonSize),
+        ) { highlighted ->
+            val iconTint by animateColorAsState(
+                targetValue = if (highlighted) onBg else restingTint,
+                animationSpec = tween(durationMillis = 180),
+                label = "ankiOptionsTint",
+            )
+            Icon(
+                imageVector = Icons.Outlined.Pending,
+                contentDescription = "Add to Anki with options",
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
             )
         }
     }

@@ -70,8 +70,15 @@ public class KeyEvent {
     public static final int KEYCODE_DEL = 67;
     public static final int KEYCODE_TAB = 61;
     public static final int KEYCODE_MENU = 82;
+    public static final int KEYCODE_A = 29;
+    public static final int KEYCODE_J = 38;
+    public static final int KEYCODE_K = 39;
     public static final int KEYCODE_N = 42;
+    public static final int KEYCODE_O = 43;
     public static final int KEYCODE_P = 44;
+    public static final int KEYCODE_U = 49;
+    public static final int KEYCODE_Z = 54;
+    public static final int KEYCODE_NUMPAD_ENTER = 160;
     public static final int KEYCODE_DPAD_CENTER = 23;
     public static final int KEYCODE_MEDIA_PLAY_PAUSE = 85;
     public static final int KEYCODE_MEDIA_PLAY = 126;

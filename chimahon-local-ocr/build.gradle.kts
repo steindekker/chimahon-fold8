@@ -8,6 +8,7 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake {
                 cppFlags("-std=c++17")
@@ -43,14 +44,20 @@ android {
 
 dependencies {
     implementation(project(":chimahon"))
+    implementation(project(":chimahon-upscaler"))
     implementation(project(":presentation-core"))
     implementation(project(":domain"))
 
     implementation(platform(kotlinx.coroutines.bom))
     implementation(kotlinx.coroutines.core)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
 
     implementation(compose.foundation)
     implementation(compose.material3.core)
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("junit:junit:4.13.2")
 }
 
 val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||

@@ -9,7 +9,10 @@ public class MotionEvent {
     public static final int ACTION_OUTSIDE = 4;
     public static final int ACTION_POINTER_DOWN = 5;
     public static final int ACTION_POINTER_UP = 6;
+    public static final int ACTION_HOVER_MOVE = 7;
     public static final int ACTION_SCROLL = 8;
+    public static final int ACTION_HOVER_ENTER = 9;
+    public static final int ACTION_HOVER_EXIT = 10;
     public static final int AXIS_X = 0;
     public static final int AXIS_Y = 1;
     public static final int AXIS_VSCROLL = 9;
@@ -74,13 +77,22 @@ public class MotionEvent {
     private final float rawY;
     private int source = 0x1002;
     private int metaState;
+    private float vScroll;
+    private float hScroll;
 
     public void setLocation(float x, float y) { this.x = x; this.y = y; }
 
+    public void setAxisScroll(float vScroll, float hScroll) {
+        this.vScroll = vScroll;
+        this.hScroll = hScroll;
+    }
+
     public float getAxisValue(int axis) {
         switch (axis) {
-            case 0: return x;
-            case 1: return y;
+            case AXIS_X: return x;
+            case AXIS_Y: return y;
+            case AXIS_VSCROLL: return vScroll;
+            case AXIS_HSCROLL: return hScroll;
             default: return 0f;
         }
     }

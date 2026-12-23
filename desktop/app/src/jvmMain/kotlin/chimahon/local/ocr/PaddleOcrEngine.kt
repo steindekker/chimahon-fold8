@@ -159,6 +159,22 @@ class PaddleOcrEngine(
         }
     }
 
+    suspend fun recognizeBitmap(
+        bitmap: Bitmap,
+        language: OcrLanguage,
+    ): List<EngineLine> {
+        inferPermits.acquire()
+        try {
+            if (!isInitialized) {
+                init()
+            }
+            if (!isInitialized) return emptyList()
+            return recognizeLocked(bitmap, PaddleOcrOptions(numThreads = deviceThreads), language).lines
+        } finally {
+            inferPermits.release()
+        }
+    }
+
     private fun recognizeLocked(
         bitmap: Bitmap,
         options: PaddleOcrOptions,

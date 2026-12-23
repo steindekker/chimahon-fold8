@@ -82,6 +82,12 @@ kotlin {
                 srcDir(mihon.resolve("presentation-widget/src/main/java"))
                 srcDir(mihon.resolve("flagkit/src/main/java"))
                 srcDir(mihon.resolve("chimahon/src/main/java"))
+                if (mihon.resolve("chimahon-upscaler/src/main/kotlin").isDirectory) {
+                    srcDir(mihon.resolve("chimahon-upscaler/src/main/kotlin")).exclude(
+                        // Android Hexagon NPU / ONNX Runtime QNN backend (stubbed in src/jvmMain).
+                        "chimahon/upscaler/QnnUpscaler.kt",
+                    )
+                }
                 if (hoshiCardDir.resolve("src/main/java").isDirectory) {
                     srcDir(hoshiCardDir.resolve("src/main/java"))
                 }
@@ -922,10 +928,10 @@ tasks.register<Exec>("generateJlinkRuntime") {
     description = "Builds the trimmed bundled JRE (jlink) for the release."
     val jlinkOutProvider = jlinkRuntimeDir
     val isWindows = System.getProperty("os.name").lowercase().contains("win")
-    val jlinkCandidates = listOf(
-        file(System.getProperty("java.home")).resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
-        file(System.getenv("JAVA_HOME") ?: "").resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
-    )
+    val jlinkCandidates = listOfNotNull(
+        System.getProperty("java.home")?.takeIf { it.isNotBlank() },
+        System.getenv("JAVA_HOME")?.takeIf { it.isNotBlank() },
+    ).map { file(it).resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink") }
     val jlinkExe = jlinkCandidates.firstOrNull { it.isFile }
         ?: throw GradleException("jlink not found (looked in java.home and JAVA_HOME); a JDK is required to build the bundled runtime")
     commandLine(

@@ -107,6 +107,42 @@ class LensEngine(private val context: Context) : chimahon.ocr.OcrEngine, Closeab
         }
     }
 
+    /** Recognizes directly from an already-decoded (e.g. upscaled) bitmap without re-encoding. */
+    fun recognizeBitmap(
+        bitmap: Bitmap,
+        language: OcrLanguage,
+    ): List<EngineLine> {
+        if (!initialized && !init()) return emptyList()
+        var workBitmap = bitmap
+        return try {
+            val maxDim = ScreenAiNative.nativeMaxDimension()
+            if (maxDim > 0 && (bitmap.width > maxDim || bitmap.height > maxDim)) {
+                val scale = min(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+                val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                workBitmap = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            }
+            val w = workBitmap.width
+            val h = workBitmap.height
+            if (w <= 0 || h <= 0) return emptyList()
+
+            val argb = IntArray(w * h)
+            workBitmap.getPixels(argb, 0, w, 0, 0, w, h)
+            val rgba = argbToPremulRgba(argb)
+            val protoBytes = ScreenAiNative.nativePerformOCR(rgba, w, h, false)
+                ?: return emptyList()
+            if (protoBytes.isEmpty()) return emptyList()
+
+            val annotation = PROTO.decodeFromByteArray<VaVisualAnnotation>(protoBytes)
+            toEngineLines(annotation, w, h, language)
+        } catch (e: Exception) {
+            Log.w(TAG, "Local ScreenAI recognizeBitmap failed", e)
+            emptyList()
+        } finally {
+            if (workBitmap !== bitmap) workBitmap.recycle()
+        }
+    }
+
     fun destroy() = synchronized(lock) {
         if (initialized) {
             try {

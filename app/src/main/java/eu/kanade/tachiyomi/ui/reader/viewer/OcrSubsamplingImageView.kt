@@ -6,11 +6,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -46,6 +49,33 @@ private val JP_VERTICAL_PUNCT = setOf(
     '﹂', '﹄', '︶', '﹈', '︼', '︾', '﹀', '…', '‥',
 )
 
+/**
+ * Tracks desktop modifier keys as a fallback alongside [MotionEvent.getMetaState]
+ * for container/Wayland pointer bridges that omit modifier flags on hover/scroll events.
+ */
+internal object DesktopInputState {
+    @Volatile var isShiftHeld: Boolean = false
+    @Volatile var isCtrlHeld: Boolean = false
+    @Volatile var cursorPanMode: Boolean = false
+    @Volatile var isOcrPopupOpen: Boolean = false
+
+    fun onKeyEvent(event: KeyEvent) {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> {
+                isShiftHeld = event.action == KeyEvent.ACTION_DOWN
+            }
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> {
+                isCtrlHeld = event.action == KeyEvent.ACTION_DOWN
+            }
+        }
+    }
+
+    fun clear() {
+        isShiftHeld = false
+        isCtrlHeld = false
+    }
+}
+
 class OcrSubsamplingImageView(
     context: Context,
 ) : SubsamplingScaleImageView(context) {
@@ -69,6 +99,16 @@ class OcrSubsamplingImageView(
     var forwardTouchToSuper: Boolean = true
 
     var dismissHandledInThisGesture = false
+
+    // Desktop Shift-hover OCR debounce & Ctrl+scroll zoom state
+    private var lastProcessedHoverEventTime = -1L
+    private var lastProcessedScrollEventTime = -1L
+    private var lastHoveredBlockIndex = -1
+    private var lastHoveredCharOffset = -1
+    private var lastHoverDispatchedMs = 0L
+    private var pendingHoverRunnable: Runnable? = null
+    private var wheelZoomTargetScale = Float.NaN
+    private var wheelZoomLastTimeMs = 0L
 
     // Text paint for rendering OCR text
     private val textPaint = TextPaint().apply {
@@ -574,7 +614,356 @@ class OcrSubsamplingImageView(
         return (1f / accumulatedScale).coerceIn(1f, 2f)
     }
 
-    // ==================== Touch Handling ====================
+    // ==================== Touch & Desktop Pointer Handling ====================
+
+    override fun onDetachedFromWindow() {
+        cancelPendingHover()
+        stopCursorPan()
+        super.onDetachedFromWindow()
+    }
+
+    internal fun cancelPendingHover() {
+        pendingHoverRunnable?.let { removeCallbacks(it) }
+        pendingHoverRunnable = null
+        lastHoveredBlockIndex = -1
+        lastHoveredCharOffset = -1
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                cancelPendingHover()
+                stopCursorPan()
+            }
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE,
+            -> {
+                val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
+                if (shiftHeld) {
+                    stopCursorPan()
+                    handleShiftHover(event.x, event.y, event.eventTime)
+                } else {
+                    cancelPendingHover()
+                    if (DesktopInputState.cursorPanMode && !DesktopInputState.isOcrPopupOpen) {
+                        handleCursorPanHover(event.x, event.y)
+                    }
+                }
+            }
+        }
+        return super.onHoverEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (forwardTouchToSuper &&
+            (event.source and InputDevice.SOURCE_CLASS_POINTER) != 0 &&
+            event.actionMasked == MotionEvent.ACTION_SCROLL
+        ) {
+            val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
+            if (ctrlHeld || DesktopInputState.cursorPanMode) {
+                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (vScroll != 0f && zoomByWheel(vScroll, event.x, event.y, event.eventTime)) {
+                    return true
+                }
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    /**
+     * Yomitan-style Shift-hover OCR lookup at view coordinates.
+     * Reuses [hitTestSource] and [ReaderPageImageView.resolveOcrCharOffset], triggering
+     * immediately on idle or with a ~60ms trailing debounce while gliding across characters.
+     */
+    fun handleShiftHover(viewX: Float, viewY: Float, eventTime: Long): Boolean {
+        if (eventTime >= 0L && eventTime == lastProcessedHoverEventTime) return false
+        if (eventTime >= 0L) lastProcessedHoverEventTime = eventTime
+
+        val host = ocrHost?.takeIf { it.ocrEnabled && it.ocrBlocks.isNotEmpty() } ?: run {
+            cancelPendingHover()
+            return false
+        }
+        if (!isReady) return false
+
+        val block = hitTestSource(viewX, viewY)
+        if (block == null) {
+            cancelPendingHover()
+            return false
+        }
+        val blockIndex = host.ocrBlocks.indexOf(block)
+        val charOffset = host.resolveOcrCharOffset(block, viewX, viewY) ?: return false
+
+        if (blockIndex == lastHoveredBlockIndex && charOffset == lastHoveredCharOffset) {
+            if (pendingHoverRunnable != null || (host.activeOcrBlock == block && host.activeOcrCharOffset == charOffset)) {
+                return true
+            }
+        }
+
+        lastHoveredBlockIndex = blockIndex
+        lastHoveredCharOffset = charOffset
+        pendingHoverRunnable?.let { removeCallbacks(it) }
+        pendingHoverRunnable = null
+
+        if (host.activeOcrBlock == block && host.activeOcrCharOffset == charOffset) {
+            return true
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (now - lastHoverDispatchedMs >= HOVER_DEBOUNCE_MS) {
+            lastHoverDispatchedMs = now
+            return host.handleOcrHover(block, charOffset, viewX, viewY)
+        }
+
+        val runnable = Runnable {
+            pendingHoverRunnable = null
+            val activeHost = ocrHost ?: return@Runnable
+            if (!activeHost.ocrEnabled || !isReady) return@Runnable
+            if (lastHoveredBlockIndex == blockIndex && lastHoveredCharOffset == charOffset) {
+                lastHoverDispatchedMs = SystemClock.uptimeMillis()
+                activeHost.handleOcrHover(block, charOffset, viewX, viewY)
+            }
+        }
+        pendingHoverRunnable = runnable
+        postDelayed(runnable, HOVER_DEBOUNCE_MS)
+        return true
+    }
+
+    fun isZoomedIn(): Boolean {
+        return isReady && scale > minScale * 1.02f
+    }
+
+    private var wheelZoomAnchorSrcX: Float = Float.NaN
+    private var wheelZoomAnchorSrcY: Float = Float.NaN
+    private var wheelZoomAnchorViewX: Float = Float.NaN
+    private var wheelZoomAnchorViewY: Float = Float.NaN
+    private var cursorPanHoldAfterZoom: Boolean = false
+
+    /**
+     * Smooth cursor-centered zoom in/out for Mouse Wheel, clamped to [minScale]..[maxScale].
+     * Locks the source-pixel anchor across chained wheel ticks so multi-notch scrolling zooms
+     * pinpoint-accurately into the exact point under the cursor with zero drift.
+     */
+    fun zoomByWheel(vScroll: Float, viewX: Float, viewY: Float, eventTime: Long = -1L): Boolean {
+        if (!isReady || !isZoomEnabled || vScroll == 0f || width <= 0 || height <= 0) return false
+        if (eventTime >= 0L && eventTime == lastProcessedScrollEventTime) return true
+        if (eventTime >= 0L) lastProcessedScrollEventTime = eventTime
+
+        stopCursorPan()
+
+        val now = SystemClock.uptimeMillis()
+        val chained = !wheelZoomTargetScale.isNaN() && now - wheelZoomLastTimeMs < WHEEL_ZOOM_CHAIN_MS
+        val cursorMoved = wheelZoomAnchorViewX.isNaN() ||
+            wheelZoomAnchorViewY.isNaN() ||
+            kotlin.math.hypot((viewX - wheelZoomAnchorViewX).toDouble(), (viewY - wheelZoomAnchorViewY).toDouble()) > 16.0
+
+        val baseScale = if (chained) wheelZoomTargetScale else scale
+        val factor = Math.pow(WHEEL_ZOOM_STEP_FACTOR.toDouble(), vScroll.toDouble()).toFloat()
+        val targetScale = (baseScale * factor).coerceIn(minScale, maxScale)
+
+        // Reuse the locked source anchor during a multi-notch scroll chain so mid-animation
+        // scale/center interpolation never drifts the zoom target away from the cursor.
+        val anchorSrc = if (chained && !cursorMoved && !wheelZoomAnchorSrcX.isNaN() && !wheelZoomAnchorSrcY.isNaN()) {
+            PointF(wheelZoomAnchorSrcX, wheelZoomAnchorSrcY)
+        } else {
+            viewToSourceCoord(viewX, viewY)?.also {
+                wheelZoomAnchorSrcX = it.x
+                wheelZoomAnchorSrcY = it.y
+            }
+        }
+        wheelZoomAnchorViewX = viewX
+        wheelZoomAnchorViewY = viewY
+        wheelZoomTargetScale = targetScale
+        wheelZoomLastTimeMs = now
+        cursorPanHoldAfterZoom = targetScale > minScale * 1.02f
+
+        if (abs(targetScale - scale) < 0.0005f) {
+            return true
+        }
+
+        val targetCenter = if (anchorSrc != null) {
+            val rawCx = anchorSrc.x - (viewX - width / 2f) / targetScale
+            val rawCy = anchorSrc.y - (viewY - height / 2f) / targetScale
+            val halfVisibleW = width / (2f * targetScale)
+            val halfVisibleH = height / (2f * targetScale)
+            val clampedCx = if (sWidth * targetScale <= width) {
+                sWidth / 2f
+            } else {
+                rawCx.coerceIn(halfVisibleW, (sWidth - halfVisibleW).coerceAtLeast(halfVisibleW))
+            }
+            val clampedCy = if (sHeight * targetScale <= height) {
+                sHeight / 2f
+            } else {
+                rawCy.coerceIn(halfVisibleH, (sHeight - halfVisibleH).coerceAtLeast(halfVisibleH))
+            }
+            PointF(clampedCx, clampedCy)
+        } else {
+            center ?: return true
+        }
+
+        val anim = animateScaleAndCenter(targetScale, targetCenter)
+        if (anim != null) {
+            anim.withDuration(WHEEL_ZOOM_ANIM_DURATION_MS)
+                .withEasing(EASE_OUT_QUAD)
+                .withInterruptible(true)
+                .start()
+        } else {
+            setScaleAndCenter(targetScale, targetCenter)
+        }
+        return true
+    }
+
+    private var cursorPanTargetCx: Float = Float.NaN
+    private var cursorPanTargetCy: Float = Float.NaN
+    private var cursorPanLastFrameNs: Long = 0L
+    private var cursorPanActive: Boolean = false
+
+    private val cursorPanFrameCallback = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!cursorPanActive ||
+                !isAttachedToWindow ||
+                !isReady ||
+                !isZoomedIn() ||
+                !DesktopInputState.cursorPanMode ||
+                DesktopInputState.isOcrPopupOpen ||
+                DesktopInputState.isShiftHeld ||
+                cursorPanTargetCx.isNaN() ||
+                cursorPanTargetCy.isNaN()
+            ) {
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            // Let wheel zoom animation finish cleanly before cursor-pan takes over.
+            if (SystemClock.uptimeMillis() - wheelZoomLastTimeMs < WHEEL_ZOOM_ANIM_DURATION_MS) {
+                cursorPanLastFrameNs = frameTimeNanos
+                android.view.Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
+
+            val current = center
+            if (current == null) {
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            val dtSec = if (cursorPanLastFrameNs == 0L) {
+                1f / 120f
+            } else {
+                ((frameTimeNanos - cursorPanLastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            }
+            cursorPanLastFrameNs = frameTimeNanos
+
+            val dx = cursorPanTargetCx - current.x
+            val dy = cursorPanTargetCy - current.y
+            val distSq = dx * dx + dy * dy
+            if (distSq < 0.16f) {
+                setScaleAndCenter(scale, PointF(cursorPanTargetCx, cursorPanTargetCy))
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            val alpha = (1.0 - kotlin.math.exp((-dtSec * CURSOR_PAN_DAMPING).toDouble())).toFloat()
+            val nextCx = current.x + dx * alpha
+            val nextCy = current.y + dy * alpha
+            setScaleAndCenter(scale, PointF(nextCx, nextCy))
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /**
+     * Smoothly maps pointer hover position across the viewport to the valid zoomed pan bounds
+     * with an 8% edge margin so every corner speech bubble is reachable without hitting screen bezels.
+     */
+    fun handleCursorPanHover(viewX: Float, viewY: Float): Boolean {
+        if (!DesktopInputState.cursorPanMode ||
+            DesktopInputState.isOcrPopupOpen ||
+            DesktopInputState.isShiftHeld ||
+            !isReady ||
+            !isZoomedIn() ||
+            width <= 0 ||
+            height <= 0 ||
+            sWidth <= 0 ||
+            sHeight <= 0
+        ) {
+            stopCursorPan()
+            return false
+        }
+
+        // Keep the exact zoomed spot rock-steady until the cursor intentionally moves away
+        // from where the user zoomed in (> 20px), preventing a snap jump after zooming.
+        if (cursorPanHoldAfterZoom) {
+            val moved = wheelZoomAnchorViewX.isNaN() ||
+                wheelZoomAnchorViewY.isNaN() ||
+                kotlin.math.hypot((viewX - wheelZoomAnchorViewX).toDouble(), (viewY - wheelZoomAnchorViewY).toDouble()) > 20.0
+            if (!moved) return false
+            cursorPanHoldAfterZoom = false
+        }
+
+        val currentScale = scale.coerceAtLeast(0.01f)
+        val halfVisibleW = width / (2f * currentScale)
+        val halfVisibleH = height / (2f * currentScale)
+
+        val normX = ((viewX / width.toFloat()) - CURSOR_PAN_EDGE_MARGIN) / (1f - 2f * CURSOR_PAN_EDGE_MARGIN)
+        val normY = ((viewY / height.toFloat()) - CURSOR_PAN_EDGE_MARGIN) / (1f - 2f * CURSOR_PAN_EDGE_MARGIN)
+        val clampedX = normX.coerceIn(0f, 1f)
+        val clampedY = normY.coerceIn(0f, 1f)
+
+        cursorPanTargetCx = if (sWidth * currentScale <= width) {
+            sWidth / 2f
+        } else {
+            val minCx = halfVisibleW
+            val maxCx = (sWidth - halfVisibleW).coerceAtLeast(minCx)
+            minCx + clampedX * (maxCx - minCx)
+        }
+
+        cursorPanTargetCy = if (sHeight * currentScale <= height) {
+            sHeight / 2f
+        } else {
+            val minCy = halfVisibleH
+            val maxCy = (sHeight - halfVisibleH).coerceAtLeast(minCy)
+            minCy + clampedY * (maxCy - minCy)
+        }
+
+        if (!cursorPanActive) {
+            cursorPanActive = true
+            cursorPanLastFrameNs = 0L
+            android.view.Choreographer.getInstance().postFrameCallback(cursorPanFrameCallback)
+        }
+        return true
+    }
+
+    fun stopCursorPan() {
+        if (cursorPanActive) {
+            cursorPanActive = false
+            cursorPanLastFrameNs = 0L
+            android.view.Choreographer.getInstance().removeFrameCallback(cursorPanFrameCallback)
+        }
+        cursorPanTargetCx = Float.NaN
+        cursorPanTargetCy = Float.NaN
+    }
+
+    /**
+     * Smooth proportional vertical pan for plain mouse wheel while zoomed in.
+     */
+    fun panVerticallyByWheel(vScroll: Float): Boolean {
+        if (!isReady || vScroll == 0f) return false
+        val currentCenter = center ?: return false
+        val stepViewPx = WHEEL_PAN_STEP_DP * context.resources.displayMetrics.density * -vScroll
+        val deltaSrcY = stepViewPx / scale.coerceAtLeast(0.01f)
+        val target = PointF(currentCenter.x, currentCenter.y + deltaSrcY)
+        val anim = animateCenter(target)
+        if (anim != null) {
+            anim.withDuration(WHEEL_PAN_ANIM_DURATION_MS)
+                .withEasing(EASE_OUT_QUAD)
+                .withInterruptible(true)
+                .start()
+        } else {
+            setScaleAndCenter(scale, target)
+        }
+        return true
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val host = ocrHost
@@ -585,6 +974,9 @@ class OcrSubsamplingImageView(
             downOnOcrBox = false
             swipeReleased = false
             dismissHandledInThisGesture = false
+            wheelZoomTargetScale = Float.NaN
+            cancelPendingHover()
+            stopCursorPan()
         }
 
         // On ACTION_DOWN, check if we hit an OCR block and cache the result
@@ -741,5 +1133,16 @@ class OcrSubsamplingImageView(
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             host.handleOcrLongPress(block, e.x, e.y)
         }
+    }
+
+    companion object {
+        private const val HOVER_DEBOUNCE_MS = 60L
+        private const val WHEEL_ZOOM_STEP_FACTOR = 1.20f
+        private const val WHEEL_ZOOM_CHAIN_MS = 250L
+        private const val WHEEL_ZOOM_ANIM_DURATION_MS = 90L
+        private const val WHEEL_PAN_STEP_DP = 120f
+        private const val WHEEL_PAN_ANIM_DURATION_MS = 80L
+        private const val CURSOR_PAN_EDGE_MARGIN = 0.08f
+        private const val CURSOR_PAN_DAMPING = 11.0f
     }
 }

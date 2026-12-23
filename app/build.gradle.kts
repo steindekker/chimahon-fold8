@@ -3,6 +3,7 @@ import mihon.buildlogic.Config
 import mihon.buildlogic.getBuildTime
 import mihon.buildlogic.getCommitCount
 import mihon.buildlogic.getGitSha
+import mihon.buildlogic.getLatestReleaseVersion
 import java.security.MessageDigest
 
 plugins {
@@ -16,8 +17,20 @@ plugins {
 
 val enableUpdater = Config.enableUpdater
 val hasLocalOcr = file("../chimahon-local-ocr/build.gradle.kts").exists()
+val isCi = providers.environmentVariable("CI").isPresent
+val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
+val requestedNonDebugVariant = gradle.startParameter.taskNames.any { task ->
+    val t = task.lowercase()
+    listOf("release", "preview", "foss", "benchmark").any { t.contains(it) }
+}
+val useRealGitMetadata = isCi || forceGitMetadata || requestedNonDebugVariant
+// Without CI's release properties, use the latest release tag, encoded like release.yml does.
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
+    ?: if (useRealGitMetadata) getLatestReleaseVersion() else null
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+    ?: releaseVersionName?.split(".")?.map(String::toInt)?.let { (major, minor, patch) ->
+        major * 10000 + minor * 100 + patch
+    }
 val includeLocalDictionaryHarness = providers.gradleProperty("includeLocalDictionaryHarness").orNull == "true"
 
 val nativeDiagnostics = providers.gradleProperty("chimahon.nativeDiagnostics").orNull.toBoolean()
@@ -57,13 +70,6 @@ val rendererSourceHash = if (nativeDiagnostics || includeLocalDictionaryHarness)
     "disabled"
 }
 
-val isCi = providers.environmentVariable("CI").isPresent
-val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
-val requestedNonDebugVariant = gradle.startParameter.taskNames.any { task ->
-    val t = task.lowercase()
-    listOf("release", "preview", "foss", "benchmark").any { t.contains(it) }
-}
-val useRealGitMetadata = isCi || forceGitMetadata || requestedNonDebugVariant
 val commitCount = if (useRealGitMetadata) getCommitCount() else "0"
 val gitSha = if (useRealGitMetadata) getGitSha() else "dev"
 val lastCommitBuildTime = if (useRealGitMetadata) getBuildTime(useLastCommitTime = true) else "1970-01-01T00:00:00Z"
@@ -74,7 +80,7 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "app.chimahon"
+        applicationId = "nl.steindekker.chimahon"
 
         versionCode = releaseVersionCode ?: 3
         versionName = releaseVersionName ?: "1.1.0"
@@ -135,7 +141,6 @@ android {
 
             applicationIdSuffix = ".beta"
 
-            versionNameSuffix = "-$commitCount"
             signingConfig = debug.signingConfig
 
             matchingFallbacks.addAll(commonMatchingFallbacks)
@@ -223,12 +228,26 @@ android {
             )
         }
         jniLibs {
+            // Required so Qualcomm Hexagon DSP can dlopen libQnnHtpV81Skel.so from nativeLibraryDir
+            useLegacyPackaging = true
             // LiteRT natives are downloaded at runtime, not bundled in the APK
             excludes += setOf(
                 "**/libLiteRt.so",
                 "**/libLiteRtClGlAccelerator.so",
                 "**/liblitert_jni.so",
+                // Strip unused legacy Qualcomm QNN backends (keep HTP v81 for SM8850 / Fold 8)
+                "**/libQnnDsp*.so",
+                "**/libQnnGpu.so",
+                "**/libQnnHtpV68*.so",
+                "**/libQnnHtpV69*.so",
+                "**/libQnnHtpV73*.so",
+                "**/libQnnHtpV75*.so",
+                "**/libQnnHtpV79*.so",
             )
+            // Strip 83 MB on-device QNN graph compiler when shipping pre-compiled AOT v81 context binaries
+            if (providers.gradleProperty("chimahon.stripQnnPrepare").orNull.toBoolean()) {
+                excludes += "**/libQnnHtpPrepare.so"
+            }
         }
     }
 
@@ -282,6 +301,7 @@ kotlin {
 
 dependencies {
     implementation(projects.chimahon)
+    implementation(projects.chimahonUpscaler)
 
     if (hasLocalOcr) {
         implementation(project(":chimahon-local-ocr"))

@@ -2,6 +2,7 @@ package desktop.input
 
 import androidx.activity.compose.DesktopBackDispatcher
 import androidx.compose.ui.input.key.Key
+import eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState
 import java.awt.KeyboardFocusManager
 import java.awt.KeyEventDispatcher
 import java.awt.event.KeyEvent as AwtKeyEvent
@@ -23,13 +24,27 @@ object DesktopReaderInput {
 object DesktopKeyRouting {
     private var dispatcher: KeyEventDispatcher? = null
 
+    @Volatile
+    var isShiftDown: Boolean = false
+        private set
+
+    @Volatile
+    var isCtrlDown: Boolean = false
+        private set
+
     fun install() {
         if (dispatcher != null) return
         val d = KeyEventDispatcher { event ->
-            if (event !is AwtKeyEvent || event.id != AwtKeyEvent.KEY_PRESSED) {
+            if (event !is AwtKeyEvent) return@KeyEventDispatcher false
+            isShiftDown = event.isShiftDown
+            isCtrlDown = event.isControlDown
+            DesktopInputState.isShiftHeld = event.isShiftDown
+            DesktopInputState.isCtrlHeld = event.isControlDown
+            if (event.id != AwtKeyEvent.KEY_PRESSED) {
                 false
             } else {
-                val key = mapKey(event.keyCode)
+                val hasCommandMod = event.isControlDown || event.isAltDown || event.isMetaDown
+                val key = mapKey(event.keyCode, hasCommandMod)
                 if (key == null) {
                     false
                 } else if (key == Key.Escape && DesktopBackDispatcher.dispatch()) {
@@ -46,12 +61,14 @@ object DesktopKeyRouting {
     fun uninstall() {
         val d = dispatcher ?: return
         dispatcher = null
+        isShiftDown = false
+        isCtrlDown = false
         runCatching {
             KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(d)
         }
     }
 
-    private fun mapKey(keyCode: Int): Key? = when (keyCode) {
+    private fun mapKey(keyCode: Int, hasCommandMod: Boolean): Key? = when (keyCode) {
         AwtKeyEvent.VK_LEFT -> Key.DirectionLeft
         AwtKeyEvent.VK_RIGHT -> Key.DirectionRight
         AwtKeyEvent.VK_UP -> Key.DirectionUp
@@ -62,8 +79,15 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_HOME -> Key.MoveHome
         AwtKeyEvent.VK_END -> Key.MoveEnd
         AwtKeyEvent.VK_ESCAPE -> Key.Escape
-        AwtKeyEvent.VK_M -> Key.M
-        AwtKeyEvent.VK_F -> Key.F
+        AwtKeyEvent.VK_ENTER -> if (!hasCommandMod) Key.Enter else null
+        AwtKeyEvent.VK_A -> if (!hasCommandMod) Key.A else null
+        AwtKeyEvent.VK_M -> if (!hasCommandMod) Key.M else null
+        AwtKeyEvent.VK_N -> if (!hasCommandMod) Key.N else null
+        AwtKeyEvent.VK_O -> if (!hasCommandMod) Key.O else null
+        AwtKeyEvent.VK_P -> if (!hasCommandMod) Key.P else null
+        AwtKeyEvent.VK_U -> if (!hasCommandMod) Key.U else null
+        AwtKeyEvent.VK_Z -> if (!hasCommandMod) Key.Z else null
+        AwtKeyEvent.VK_F -> if (!hasCommandMod) Key.F else null
         AwtKeyEvent.VK_F11 -> Key.F11
         // PC has no volume keys: [ and ] turn pages like Android volume keys
         // (volume-down = previous, volume-up = next in both viewers).

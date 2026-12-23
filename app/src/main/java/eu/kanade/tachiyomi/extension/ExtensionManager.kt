@@ -240,6 +240,10 @@ class ExtensionManager(
 
         val deviceLanguage = Locale.getDefault().language
         val defaultLanguages = preferences.enabledLanguages().defaultValue()
+        if (deviceLanguage !in defaultLanguages) {
+            subLanguagesEnabledOnFirstRun = true
+            return
+        }
         val languagesToEnable = availableLanguages.filter {
             it != deviceLanguage && it.startsWith(deviceLanguage)
         }

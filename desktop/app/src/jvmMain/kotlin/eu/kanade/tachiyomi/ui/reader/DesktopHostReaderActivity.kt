@@ -41,6 +41,8 @@ class ReaderActivity : Activity() {
 
     var isScrollingThroughPages: Boolean = false
 
+    internal var upscalerSessionId: Long = chimahon.upscaler.MangaUpscaler.beginSession()
+
     var preloadScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun toggleMenu() {

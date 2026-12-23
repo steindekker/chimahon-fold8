@@ -23,6 +23,7 @@ public class WebSettings {
     private boolean builtInZoomControls;
     private boolean displayZoomControls = true;
     private boolean loadsImagesAutomatically = true;
+    private boolean blockNetworkImage;
     private boolean allowFileAccess = true;
     private boolean allowContentAccess = true;
     private boolean allowFileAccessFromFileURLs;
@@ -56,6 +57,8 @@ public class WebSettings {
     public boolean getDisplayZoomControls() { return displayZoomControls; }
     public void setLoadsImagesAutomatically(boolean flag) { this.loadsImagesAutomatically = flag; }
     public boolean getLoadsImagesAutomatically() { return loadsImagesAutomatically; }
+    public void setBlockNetworkImage(boolean flag) { this.blockNetworkImage = flag; }
+    public boolean getBlockNetworkImage() { return blockNetworkImage; }
     public void setAllowFileAccess(boolean allow) { this.allowFileAccess = allow; }
     public boolean getAllowFileAccess() { return allowFileAccess; }
     public void setAllowContentAccess(boolean allow) { this.allowContentAccess = allow; }

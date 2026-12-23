@@ -132,6 +132,8 @@ fun Modifier.desktopTouchInput(
     host: DesktopViewHost,
     onEvent: () -> Unit,
     onScroll: (Float) -> Boolean = { false },
+    onScrollAt: ((deltaY: Float, x: Float, y: Float, isCtrlPressed: Boolean, eventTime: Long) -> Boolean)? = null,
+    onHover: ((x: Float, y: Float, isShiftPressed: Boolean, eventTime: Long) -> Boolean)? = null,
     consumeTouch: Boolean = true,
 ): Modifier = pointerInput(host, consumeTouch) {
     awaitPointerEventScope {
@@ -172,6 +174,11 @@ fun Modifier.desktopTouchInput(
                             }
                         }
                     }
+                } else if (!activeTouch && onHover != null) {
+                    val shift = desktop.input.DesktopKeyRouting.isShiftDown
+                    if (onHover(change.position.x, change.position.y, shift, System.currentTimeMillis())) {
+                        onEvent()
+                    }
                 }
                 PointerEventType.Release -> {
                     if (activeTouch) {
@@ -187,7 +194,19 @@ fun Modifier.desktopTouchInput(
                     }
                 }
                 PointerEventType.Scroll -> {
-                    if (onScroll(change.scrollDelta.y)) {
+                    val handled = if (onScrollAt != null) {
+                        onScrollAt(
+                            change.scrollDelta.y,
+                            change.position.x,
+                            change.position.y,
+                            desktop.input.DesktopKeyRouting.isCtrlDown,
+                            System.currentTimeMillis(),
+                        )
+                    } else {
+                        onScroll(change.scrollDelta.y)
+                    }
+                    if (handled) {
+                        onEvent()
                         change.consume()
                     }
                 }

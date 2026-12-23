@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import chimahon.upscaler.HostAcceleratorClient
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.data.panel.PanelModelDownloader
@@ -28,7 +29,12 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 
-private data class OcrModelStatus(val installed: Boolean, val bytes: Long, val version: String?)
+private data class OcrModelStatus(
+    val installed: Boolean,
+    val bytes: Long,
+    val version: String?,
+    val hostAcceleratorLabel: String? = null,
+)
 
 @Composable
 internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
@@ -39,11 +45,13 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
     val titles = listOf(
         stringResource(MR.strings.model_ocr_lens),
         stringResource(MR.strings.model_ocr_paddle),
+        "Hayai OCR v2.7 Supernova",
         stringResource(MR.strings.model_panel_detection),
     )
     val descriptions = listOf(
         "Reads text offline when Chrome AI OCR is selected.",
         "Reads text offline when Paddle OCR is selected.",
+        "Full-accuracy manga recognizer (98.8 composite / ~140ms per bubble, ~255 MB).",
         "Finds manga panels for panel-by-panel navigation.",
     )
     var statuses by remember { mutableStateOf<List<OcrModelStatus>>(emptyList()) }
@@ -55,12 +63,19 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
     LaunchedEffect(refreshing) {
         while (true) {
             statuses = withIOContext {
-                val installed = listOf(ocr.isDownloaded, ocr.isPaddleDownloaded, panel.isDownloaded)
-                val versions = listOf(ocr.lensVersionInstalled, ocr.paddleVersionInstalled, null)
-                listOf("screenai_models", "paddle_ocr", "panel_detector").mapIndexed { index, directory ->
-                    val bytes = File(context.filesDir, directory).walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                    OcrModelStatus(installed[index], bytes, versions[index])
-                }
+                val lensBytes = File(context.filesDir, "screenai_models").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                val paddleBytes = File(context.filesDir, "paddle_ocr").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                val hayaiBytes = ocr.hayaiDiskBytes()
+                val panelBytes = File(context.filesDir, "panel_detector").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                HostAcceleratorClient.init(context)
+                val hostCaps = HostAcceleratorClient.capabilities()
+                val hayaiHostLabel = hostCaps?.takeIf { it.hayaiOcr }?.let { "Host GPU (${it.gpuName})" }
+                listOf(
+                    OcrModelStatus(ocr.isDownloaded, lensBytes, ocr.lensVersionInstalled),
+                    OcrModelStatus(ocr.isPaddleDownloaded, paddleBytes, ocr.paddleVersionInstalled),
+                    OcrModelStatus(ocr.isHayaiDownloaded, hayaiBytes, "2.7", hayaiHostLabel),
+                    OcrModelStatus(panel.isDownloaded, panelBytes, null),
+                )
             }
             delay(5_000)
         }
@@ -97,6 +112,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
                                 when (index) {
                                     0 -> ocr.deleteLensModels()
                                     1 -> ocr.deletePaddleModels()
+                                    2 -> ocr.deleteHayaiModels()
                                     else -> panel.deleteModel()
                                 }
                             }
@@ -109,6 +125,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
                         when (index) {
                             0 -> ocr.triggerDownload()
                             1 -> ocr.triggerPaddleDownload()
+                            2 -> ocr.triggerHayaiDownload()
                             else -> panel.triggerDownload()
                         }
                         selected = null
@@ -125,6 +142,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
         val status = statuses.getOrNull(index)
         val state = when {
             status == null -> "Checking…"
+            status.hostAcceleratorLabel != null -> "Active via ${status.hostAcceleratorLabel}"
             status.installed -> "Installed${status.version?.let { " v$it" }.orEmpty()}"
             status.bytes > 0 -> "Incomplete download"
             else -> "Not downloaded"

@@ -245,6 +245,8 @@ fun DesktopMangaScreen(params: MangaScreenParams) {
                     onClickShare = params.onShareClicked,
                     onClickDownload = params.onDownloadActionClicked,
                     onClickEditCategory = params.onEditCategoryClicked,
+                    isHidden = params.isHidden,
+                    onClickToggleHidden = params.onToggleHiddenClicked,
                     onClickRefresh = params.onRefresh,
                     onClickMigrate = params.onMigrateClicked,
                     onClickEditNotes = params.onEditNotesClicked,

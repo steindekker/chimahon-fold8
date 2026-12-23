@@ -307,6 +307,20 @@ fun main(args: Array<String>) {
                                         ) {
                                             navigator.push(DesktopNovelVoyagerScreen(bookDir, novelId, chapterIndex))
                                         }
+                                    } else if (
+                                        intent.action == android.content.Intent.ACTION_VIEW &&
+                                        intent.dataString?.let { it.startsWith("http://") || it.startsWith("https://") } == true
+                                    ) {
+                                        val url = intent.dataString!!
+                                        runCatching {
+                                            if (java.awt.Desktop.isDesktopSupported() &&
+                                                java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE)
+                                            ) {
+                                                java.awt.Desktop.getDesktop().browse(java.net.URI(url))
+                                            } else {
+                                                ProcessBuilder("xdg-open", url).start()
+                                            }
+                                        }
                                     }
                                 }
                                 onDispose {

@@ -12,6 +12,9 @@ import androidx.annotation.ColorInt
 import androidx.core.view.isVisible
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalePriority
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.data.panel.PanelModelDownloader
@@ -30,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -89,6 +93,7 @@ class PagerPageHolder(
      */
     private var loadJob: Job? = null
     private var ocrLoadJob: Job? = null
+    private var upscaleJob: Job? = null
 
     // Dimensions recorded at merge-time so the OCR mapper can compute offsets correctly.
     // Only valid when extraPage != null and the merge succeeded (not fullPage / isolatedPage).
@@ -155,6 +160,12 @@ class PagerPageHolder(
         clearOcr()
         panelDetectionJob?.cancel()
         panelDetectionJob = null
+        cancelUpscale()
+    }
+
+    fun cancelUpscale() {
+        upscaleJob?.cancel()
+        upscaleJob = null
     }
 
     private fun initProgressIndicator() {
@@ -246,11 +257,15 @@ class PagerPageHolder(
 
         panelDetectionJob?.cancel()
         panelDetectionGeneration++
+        upscaleJob?.cancel()
+        upscaleJob = null
 
         val streamFn = page.stream ?: return
         val streamFn2 = extraPage?.stream
 
         try {
+            val upscalerModel = viewer.config.upscalerModel
+            var needsBackgroundUpscale = false
             val loadResult = withIOContext {
                 streamFn().buffered(16).use { source ->
                     // SY -->
@@ -262,57 +277,91 @@ class PagerPageHolder(
                     }.use { source2 ->
                         val original = Buffer().readFrom(source)
                         ocrOriginalIsWide = ImageUtil.isWideImage(original)
-                        val itemSource = if (viewer.config.dualPageSplit) {
-                            process(item.first, original)
+                        val key1 = "${page.chapter.chapter.id}_${page.index}"
+                        val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+                        val isDesktop = chimahon.upscaler.HostAcceleratorClient.isX86Environment()
+                        var directMergedBitmap: Bitmap? = null
+                        val (itemSource, pendingUpscale) = if (viewer.config.dualPageSplit) {
+                            val processed = process(item.first, original)
+                            tryCachedUpscale(processed, upscalerModel, "${key1}_split")
                         } else {
-                            mergePages(original, source2?.let { Buffer().readFrom(it) })
+                            val (src1, pending1) = tryCachedUpscale(original, upscalerModel, key1)
+                            val buf2 = source2?.let { Buffer().readFrom(it) }
+                            val (src2, pending2) = if (buf2 != null) {
+                                tryCachedUpscale(buf2, upscalerModel, key2)
+                            } else {
+                                null to false
+                            }
+                            if (src2 != null && !page.fullPage && !viewer.config.imageCropBorders && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
+                                val maxSwapDim = if (isDesktop) 6144 else 4096
+                                directMergedBitmap = mergePagesToBitmap(src1, src2, maxSwapDim)
+                                if (directMergedBitmap != null) {
+                                    Buffer() to (pending1 || pending2)
+                                } else {
+                                    mergePages(src1, src2) to (pending1 || pending2)
+                                }
+                            } else {
+                                mergePages(src1, src2) to (pending1 || pending2)
+                            }
                         }
+                        needsBackgroundUpscale = pendingUpscale
                         // SY <--
-                        val isAnimated = ImageUtil.isAnimatedAndSupported(itemSource)
-                        val background = if (!isAnimated && viewer.config.automaticBackground) {
+                        val isAnimated = if (directMergedBitmap != null) false else ImageUtil.isAnimatedAndSupported(itemSource)
+                        val background = if (directMergedBitmap == null && !isAnimated && viewer.config.automaticBackground) {
                             ImageUtil.chooseBackground(context, itemSource.peek())
                         } else {
                             null
                         }
 
-                        val cropRect = if (!isAnimated && viewer.config.imageCropBorders) {
+                        val cropRect = if (directMergedBitmap == null && !isAnimated && viewer.config.imageCropBorders) {
                             OcrCoordinateMapper.detectCropRect(itemSource)
                         } else null
                         pageCropRect = cropRect
 
-                        val panelBitmap = if (!isAnimated && viewer.config.panelNavigation) {
+                        val panelBitmap = if (directMergedBitmap == null && !isAnimated && viewer.config.panelNavigation) {
                             decodePanelBitmap(itemSource)
                         } else {
                             null
                         }
 
-                        LoadResult(itemSource, isAnimated, background, panelBitmap)
+                        LoadResult(itemSource, isAnimated, background, panelBitmap, directMergedBitmap)
                     }
                 }
             }
+            val imageConfig = Config(
+                zoomDuration = viewer.config.doubleTapAnimDuration,
+                minimumScaleType = viewer.config.imageScaleType,
+                cropBorders = viewer.config.imageCropBorders,
+                zoomStartPosition = viewer.config.imageZoomType,
+                landscapeZoom = viewer.config.landscapeZoom,
+                // KMK -->
+                disableZoomIn = viewer.config.disableZoomIn,
+                doubleTapZoom = viewer.config.doubleTapZoom,
+                landscapeZoomScaleType = viewer.config.landscapeZoomScaleType,
+                // KMK <--
+                eInkMode = viewer.config.eInkMode,
+            )
             withUIContext {
-                setImage(
-                    loadResult.source,
-                    loadResult.isAnimated,
-                    Config(
-                        zoomDuration = viewer.config.doubleTapAnimDuration,
-                        minimumScaleType = viewer.config.imageScaleType,
-                        cropBorders = viewer.config.imageCropBorders,
-                        zoomStartPosition = viewer.config.imageZoomType,
-                        landscapeZoom = viewer.config.landscapeZoom,
-                        // KMK -->
-                        disableZoomIn = viewer.config.disableZoomIn,
-                        doubleTapZoom = viewer.config.doubleTapZoom,
-                        landscapeZoomScaleType = viewer.config.landscapeZoomScaleType,
-                        // KMK <--
-                        eInkMode = viewer.config.eInkMode,
-                    ),
-                )
+                if (loadResult.directBitmap != null) {
+                    setImage(
+                        android.graphics.drawable.BitmapDrawable(resources, loadResult.directBitmap),
+                        imageConfig,
+                    )
+                } else {
+                    setImage(
+                        loadResult.source,
+                        loadResult.isAnimated,
+                        imageConfig,
+                    )
+                }
                 if (!loadResult.isAnimated) {
                     pageBackground = loadResult.background
                 }
                 removeErrorLayout()
                 maybeStartPanelDetection(loadResult)
+                if (needsBackgroundUpscale && !loadResult.isAnimated && upscalerModel != UpscalerModel.OFF) {
+                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig, pageCropRect)
+                }
             }
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)
@@ -320,6 +369,262 @@ class PagerPageHolder(
                 setError(e)
             }
         }
+    }
+
+    private fun tryCachedUpscale(
+        source: BufferedSource,
+        model: UpscalerModel,
+        cacheKey: String?,
+    ): Pair<BufferedSource, Boolean> {
+        if (model == UpscalerModel.OFF || ImageUtil.isAnimatedAndSupported(source)) {
+            return source to false
+        }
+        val cached = if (cacheKey != null) {
+            MangaUpscaler.getCachedUpscaledImage(context, model = model, cacheKey = cacheKey)
+        } else {
+            MangaUpscaler.getCachedUpscaledImage(context, inputBytes = source.peek().readByteArray(), model = model)
+        }
+        return if (cached != null) {
+            Buffer().write(cached) to false
+        } else {
+            source to true
+        }
+    }
+
+    private fun startBackgroundUpscale(
+        streamFn: () -> java.io.InputStream,
+        streamFn2: (() -> java.io.InputStream)?,
+        model: UpscalerModel,
+        imageConfig: Config,
+        cropRect: RectF?,
+    ) {
+        upscaleJob?.cancel()
+        upscaleJob = scope.launch {
+            try {
+                // Short debounce so fast page-flipping cancels before touching the GPU/NPU,
+                // and let the currently selected page enter before offscreen ViewPager neighbors.
+                val isDesktop = chimahon.upscaler.HostAcceleratorClient.isX86Environment()
+                val isCurrentPage = viewer.currentPage == page || viewer.currentPage == extraPage
+                delay(
+                    if (isDesktop) {
+                        if (isCurrentPage) 30L else 120L
+                    } else {
+                        if (isCurrentPage) 120L else 400L
+                    },
+                )
+                ensureActive()
+                val key1 = "${page.chapter.chapter.id}_${page.index}"
+                val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+
+                // Fast zero-encode/decode path for double-page spreads: upscale both pages
+                // directly to Bitmaps, composite in memory, and upload to HARDWARE off the UI thread.
+                if (extraPage != null && !viewer.config.dualPageSplit && !page.fullPage) {
+                    val maxSwapDim = if (isDesktop) 6144 else 4096
+                    val mergedBmp = withIOContext {
+                        val bytes1 = streamFn().use { it.readBytes() }
+                        val bytes2 = streamFn2?.invoke()?.use { it.readBytes() } ?: return@withIOContext null
+                        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes1)) ||
+                            ImageUtil.isAnimatedAndSupported(Buffer().write(bytes2))
+                        ) {
+                            return@withIOContext null
+                        }
+                        val bmp1 = MangaUpscaler.upscaleToBitmap(
+                            context = context,
+                            inputBytes = bytes1,
+                            model = model,
+                            cacheKey = key1,
+                            priority = UpscalePriority.VISIBLE,
+                        ) ?: BitmapFactory.decodeByteArray(bytes1, 0, bytes1.size) ?: return@withIOContext null
+                        val bmp2 = MangaUpscaler.upscaleToBitmap(
+                            context = context,
+                            inputBytes = bytes2,
+                            model = model,
+                            cacheKey = key2,
+                            priority = UpscalePriority.VISIBLE,
+                        ) ?: BitmapFactory.decodeByteArray(bytes2, 0, bytes2.size)
+                        if (bmp2 == null) {
+                            bmp1.recycle()
+                            return@withIOContext null
+                        }
+                        try {
+                            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+                            val centerMargin = calculateCenterMargin(bmp1.height, bmp2.height)
+                            mergedPage1W = bmp1.width
+                            mergedPage1H = bmp1.height
+                            mergedPage2W = bmp2.width
+                            mergedPage2H = bmp2.height
+                            mergedCenterMargin = centerMargin
+                            mergedIsLTR = isLTR
+
+                            val leftBmp = if (isLTR) bmp1 else bmp2
+                            val rightBmp = if (isLTR) bmp2 else bmp1
+                            val totalW = leftBmp.width + centerMargin + rightBmp.width
+                            val totalH = max(leftBmp.height, rightBmp.height)
+                            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) {
+                                return@withIOContext null
+                            }
+                            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+                            val canvas = android.graphics.Canvas(combined)
+                            canvas.drawColor(viewer.config.pageCanvasColor)
+                            val leftTop = (totalH - leftBmp.height) / 2f
+                            val rightTop = (totalH - rightBmp.height) / 2f
+                            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
+                            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
+                            val finalSw = if (imageConfig.cropBorders && cropRect != null) {
+                                val cropped = cropBitmap(combined, cropRect)
+                                if (cropped !== combined) combined.recycle()
+                                cropped
+                            } else {
+                                combined
+                            }
+                            toHardwareBitmap(finalSw)
+                        } finally {
+                            bmp1.recycle()
+                            bmp2.recycle()
+                        }
+                    }
+                    if (mergedBmp != null) {
+                        if (viewer.config.upscalerModel != model) {
+                            mergedBmp.recycle()
+                            return@launch
+                        }
+                        try {
+                            ensureActive()
+                        } catch (e: CancellationException) {
+                            mergedBmp.recycle()
+                            throw e
+                        }
+                        swapUpscaledBitmap(mergedBmp, imageConfig)
+                        return@launch
+                    }
+                }
+
+                // Fast zero-JPEG-roundtrip path for single non-split pages
+                if (extraPage == null && !viewer.config.dualPageSplit) {
+                    val inputBytes = withIOContext {
+                        streamFn().use { it.readBytes() }
+                    }
+                    ensureActive()
+                    val rawBmp = MangaUpscaler.upscaleToBitmap(
+                        context = context,
+                        inputBytes = inputBytes,
+                        model = model,
+                        cacheKey = key1,
+                        priority = UpscalePriority.VISIBLE,
+                    ) ?: return@launch
+                    val bmp = try {
+                        if (viewer.config.upscalerModel != model) {
+                            rawBmp.recycle()
+                            return@launch
+                        }
+                        ensureActive()
+                        if (imageConfig.cropBorders && cropRect != null) {
+                            withIOContext {
+                                cropBitmap(rawBmp, cropRect)
+                            }
+                        } else {
+                            rawBmp
+                        }
+                    } catch (e: CancellationException) {
+                        if (!rawBmp.isRecycled) rawBmp.recycle()
+                        throw e
+                    }
+                    if (viewer.config.upscalerModel != model) {
+                        bmp.recycle()
+                        return@launch
+                    }
+                    try {
+                        ensureActive()
+                    } catch (e: CancellationException) {
+                        bmp.recycle()
+                        throw e
+                    }
+                    val maxSwapDim = if (isDesktop) 6144 else 4096
+                    if (bmp.width <= maxSwapDim && bmp.height <= maxSwapDim) {
+                        val hwBmp = withIOContext { toHardwareBitmap(bmp) }
+                        if (viewer.config.upscalerModel != model) {
+                            hwBmp.recycle()
+                            return@launch
+                        }
+                        swapUpscaledBitmap(hwBmp, imageConfig)
+                        return@launch
+                    } else {
+                        bmp.recycle()
+                    }
+                }
+
+                val upscaledSource = withIOContext {
+                    streamFn().buffered(16).use { source ->
+                        if (extraPage != null) {
+                            streamFn2?.invoke()?.buffered(16)
+                        } else {
+                            null
+                        }.use { source2 ->
+                            val original = Buffer().readFrom(source)
+                            if (viewer.config.dualPageSplit) {
+                                upscaleIfNeeded(process(item.first, original), model, "${key1}_split")
+                            } else {
+                                val src1 = upscaleIfNeeded(original, model, key1)
+                                val src2 = source2?.let { upscaleIfNeeded(Buffer().readFrom(it), model, key2) }
+                                if (src1 === original && src2 == null) {
+                                    null
+                                } else {
+                                    mergePages(src1, src2)
+                                }
+                            }
+                        }
+                    }
+                } ?: return@launch
+                if (viewer.config.upscalerModel != model) return@launch
+                val upscaledBitmap = withIOContext {
+                    val bytes = upscaledSource.peek().readByteArray()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val maxSwapDim = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 6144 else 4096
+                    if (bounds.outWidth in 1..maxSwapDim && bounds.outHeight in 1..maxSwapDim) {
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withIOContext null
+                        if (imageConfig.cropBorders && cropRect != null) {
+                            cropBitmap(decoded, cropRect)
+                        } else {
+                            decoded
+                        }
+                    } else {
+                        null
+                    }
+                }
+                if (viewer.config.upscalerModel != model) {
+                    upscaledBitmap?.recycle()
+                    return@launch
+                }
+                if (upscaledBitmap != null) {
+                    swapUpscaledBitmap(upscaledBitmap, imageConfig)
+                } else {
+                    setImage(upscaledSource, false, imageConfig)
+                }
+            } catch (_: CancellationException) {
+                // Page detached or settings changed
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) { "Background upscale failed" }
+            }
+        }
+    }
+
+    private suspend fun upscaleIfNeeded(
+        source: BufferedSource,
+        model: UpscalerModel,
+        cacheKey: String?,
+    ): BufferedSource {
+        if (model == UpscalerModel.OFF) return source
+        if (ImageUtil.isAnimatedAndSupported(source)) return source
+        val inputBytes = source.peek().readByteArray()
+        val upscaled = MangaUpscaler.upscaleEncodedImage(
+            context = context,
+            inputBytes = inputBytes,
+            model = model,
+            cacheKey = cacheKey,
+            priority = UpscalePriority.VISIBLE,
+        ) ?: return source
+        return Buffer().write(upscaled)
     }
 
     private fun maybeStartPanelDetection(loadResult: LoadResult) {
@@ -552,6 +857,91 @@ class PagerPageHolder(
             ImageUtil.rotateImage(imageSource, rotation)
         } else {
             imageSource
+        }
+    }
+
+    /**
+     * Direct in-memory Bitmap merge for desktop spreads (avoids PNG/JPEG re-encoding and
+     * second decode through ImageDecoder / HardwareBitmap). Returns null to fall back to [mergePages].
+     */
+    private fun mergePagesToBitmap(
+        imageSource: BufferedSource,
+        imageSource2: BufferedSource,
+        maxSwapDim: Int,
+    ): Bitmap? {
+        if (ImageUtil.isAnimatedAndSupported(imageSource.peek()) ||
+            ImageUtil.isAnimatedAndSupported(imageSource2.peek())
+        ) {
+            return null
+        }
+        val b1 = decodeImage(imageSource.peek()) ?: return null
+        if (b1.height < b1.width) {
+            b1.recycle()
+            return null
+        }
+        val b2 = decodeImage(imageSource2.peek())
+        if (b2 == null) {
+            b1.recycle()
+            return null
+        }
+        if (b2.height < b2.width) {
+            b1.recycle()
+            b2.recycle()
+            return null
+        }
+        return try {
+            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+            val centerMargin = calculateCenterMargin(b1.height, b2.height)
+            val leftBmp = if (isLTR) b1 else b2
+            val rightBmp = if (isLTR) b2 else b1
+            val totalW = leftBmp.width + centerMargin + rightBmp.width
+            val totalH = max(leftBmp.height, rightBmp.height)
+            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) return null
+
+            mergedPage1W = b1.width
+            mergedPage1H = b1.height
+            mergedPage2W = b2.width
+            mergedPage2H = b2.height
+            mergedCenterMargin = centerMargin
+            mergedIsLTR = isLTR
+
+            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(combined)
+            canvas.drawColor(viewer.config.pageCanvasColor)
+            val leftTop = (totalH - leftBmp.height) / 2f
+            val rightTop = (totalH - rightBmp.height) / 2f
+            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
+            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
+            imageSource.close()
+            imageSource2.close()
+            toHardwareBitmap(combined)
+        } finally {
+            b1.recycle()
+            b2.recycle()
+        }
+    }
+
+    /**
+     * Converts a software ARGB_8888 bitmap into an immutable GPU-resident HARDWARE bitmap on the
+     * calling IO thread, recycling the software copy so Skia Vulkan renders at 144Hz with zero
+     * per-frame texture re-uploads and zero UI-thread allocation stalls.
+     */
+    private fun toHardwareBitmap(swBitmap: Bitmap): Bitmap {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            swBitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            return swBitmap
+        }
+        return try {
+            val hw = swBitmap.copy(Bitmap.Config.HARDWARE, false)
+            if (hw != null) {
+                swBitmap.recycle()
+                hw
+            } else {
+                swBitmap
+            }
+        } catch (_: Throwable) {
+            swBitmap
         }
     }
 
@@ -1020,6 +1410,7 @@ private data class LoadResult(
     val isAnimated: Boolean,
     val background: Drawable?,
     val panelBitmap: DecodedPanelBitmap?,
+    val directBitmap: Bitmap? = null,
 )
 
 private data class DecodedPanelBitmap(

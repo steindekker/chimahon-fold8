@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.setting
 
 import android.os.Build
 import androidx.compose.ui.graphics.BlendMode
+import chimahon.upscaler.UpscalerModel
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerConfig
@@ -135,6 +136,8 @@ class ReaderPreferences(
     fun ocrTwoFingerRegionEnabled() = preferenceStore.getBoolean("reader_ocr_two_finger_region", false)
 
     fun readerStartupDelay() = preferenceStore.getBoolean("reader_startup_delay", false)
+
+    fun imageUpscalerModel() = preferenceStore.getEnum("reader_image_upscaler_model", UpscalerModel.HOSHI_RESUNET_2X)
     // Chimahon <--
 
     // endregion
@@ -242,6 +245,8 @@ class ReaderPreferences(
     fun centerMarginType() = preferenceStore.getInt("center_margin_type", PagerConfig.CenterMarginType.NONE)
 
     fun archiveReaderMode() = preferenceStore.getInt("archive_reader_mode", ArchiveReaderMode.LOAD_FROM_FILE)
+
+    fun desktopCursorPanMode() = preferenceStore.getBoolean("pref_desktop_cursor_pan_mode", false)
     // SY <--
 
     enum class FlashColor {
