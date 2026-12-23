@@ -275,8 +275,10 @@ public class DirectionalViewPager extends ViewGroup {
             return;
         }
         int delta = Math.abs(mIsHorizontal ? dx : dy);
-        // Calm, unhurried desktop page transition (~360ms single turn, capped at 440ms on multi-page jumps).
-        int duration = Math.min(440, Math.max(240, (int) (360f * (0.45f + 0.55f * (float) delta / pageSize))));
+        // Calm, unhurried transitions: 360ms vertical glide-fade; 300ms pure smooth slide for horizontal.
+        float baseDur = mIsHorizontal ? 300f : 360f;
+        int maxDur = mIsHorizontal ? 380 : 440;
+        int duration = Math.min(maxDur, Math.max(220, (int) (baseDur * (0.45f + 0.55f * (float) delta / pageSize))));
         mScroller.startScroll(sx, sy, dx, dy, duration);
         setScrollState(SCROLL_STATE_SETTLING);
         removeCallbacks(mScrollTick);
@@ -286,20 +288,17 @@ public class DirectionalViewPager extends ViewGroup {
     @Override
     protected void dispatchDraw(Canvas canvas) {
         int ps = pageSize();
-        if (mScrollState != SCROLL_STATE_SETTLING || ps <= 0 || mItems.isEmpty()) {
+        // Apply calm glide-fade only for vertical paged mode; horizontal paged uses
+        // a clean non-overlapping smooth slide so adjacent double-page spreads never ghost.
+        if (mIsHorizontal || mScrollState != SCROLL_STATE_SETTLING || ps <= 0 || mItems.isEmpty()) {
             super.dispatchDraw(canvas);
             return;
         }
-        int vw = getWidth();
-        int vh = getHeight();
-        int scroll = mIsHorizontal ? getScrollX() : getScrollY();
-        // Calm glide-fade: shorten full-screen travel to a gentle ~24% drift while
-        // smoothly cross-dissolving outgoing and incoming pages (zero abrupt whip).
+        int scroll = getScrollY();
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child.getVisibility() != VISIBLE) continue;
-            int childStart = mIsHorizontal ? child.getLeft() : child.getTop();
-            float pos = (childStart - scroll) / (float) ps;
+            float pos = (child.getTop() - scroll) / (float) ps;
             float absPos = Math.abs(pos);
             if (absPos >= 1f) continue;
 
@@ -308,14 +307,12 @@ public class DirectionalViewPager extends ViewGroup {
             int alphaByte = Math.round(smoothAlpha * 255f);
             if (alphaByte <= 1) continue;
 
-            // Pull travel 76% inward so the page glides calmly ~24% of viewport width.
+            // Pull vertical travel 76% inward so pages glide calmly ~24% while cross-dissolving.
             float dampShift = -pos * ps * 0.76f;
             int cw = child.getWidth();
             int ch = child.getHeight();
             int save = canvas.save();
-            canvas.translate(
-                    child.getLeft() + (mIsHorizontal ? dampShift : 0f),
-                    child.getTop() + (mIsHorizontal ? 0f : dampShift));
+            canvas.translate(child.getLeft(), child.getTop() + dampShift);
             if (cw > 0 && ch > 0) {
                 canvas.clipRect(0, 0, cw, ch);
             }

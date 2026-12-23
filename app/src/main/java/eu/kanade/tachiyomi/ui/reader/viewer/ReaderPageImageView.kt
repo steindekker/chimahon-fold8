@@ -650,7 +650,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
             setMaxTileSize(ImageUtil.hardwareBitmapThreshold)
             setDoubleTapZoomStyle(SubsamplingScaleImageView.ZOOM_FOCUS_CENTER)
             setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
-            setMinimumTileDpi(180)
+            // On desktop HiDPI displays (e.g. 4K at 1.5x UI scale -> 240dpi), match the display
+            // DPI so SSIV never downsamples tiled pages by 180/240 (0.75x) below native pixels.
+            val tileDpi = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) {
+                resources.displayMetrics.densityDpi.coerceAtLeast(320)
+            } else {
+                180
+            }
+            setMinimumTileDpi(tileDpi)
             setOnStateChangedListener(
                 object : SubsamplingScaleImageView.OnStateChangedListener {
                     override fun onScaleChanged(newScale: Float, origin: Int) {

@@ -230,10 +230,17 @@ public class Paint {
         return fallback;
     }
 
-    /** Sampling for bitmap scaling: linear when filtering is enabled, default (nearest) otherwise. */
+    private static final org.jetbrains.skia.SamplingMode MITCHELL_CUBIC =
+            new org.jetbrains.skia.CubicResampler(1f / 3f, 1f / 3f);
+
+    /**
+     * Sampling for bitmap scaling: Mitchell-Netravali bicubic when filtering is enabled
+     * (runs in the GPU fragment shader with zero mipmap generation overhead and sharper
+     * ink/kanji lines on 4K displays), default (nearest) otherwise.
+     */
     public org.jetbrains.skia.SamplingMode samplingMode() {
         return filterBitmap
-                ? org.jetbrains.skia.SamplingMode.Companion.getLINEAR()
+                ? MITCHELL_CUBIC
                 : org.jetbrains.skia.SamplingMode.Companion.getDEFAULT();
     }
 
