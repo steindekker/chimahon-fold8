@@ -24,28 +24,44 @@ public final class ImageDecoder {
     public static final Companion Companion = new Companion();
 
     private byte[] bytes;
+    private final int originalWidth;
+    private final int originalHeight;
+    private final int cropX;
+    private final int cropY;
     private final int width;
     private final int height;
     private final org.jetbrains.skia.Image skiaImage;
     private boolean recycled;
 
-    private ImageDecoder(byte[] bytes, int width, int height, org.jetbrains.skia.Image skiaImage) {
+    private ImageDecoder(
+            byte[] bytes,
+            int originalWidth,
+            int originalHeight,
+            int cropX,
+            int cropY,
+            int width,
+            int height,
+            org.jetbrains.skia.Image skiaImage) {
         this.bytes = bytes;
+        this.originalWidth = originalWidth;
+        this.originalHeight = originalHeight;
+        this.cropX = cropX;
+        this.cropY = cropY;
         this.width = width;
         this.height = height;
         this.skiaImage = skiaImage;
     }
 
     private ImageDecoder(byte[] bytes, int width, int height) {
-        this(bytes, width, height, null);
+        this(bytes, width, height, 0, 0, width, height, null);
     }
 
     public int getWidth() { return width; }
     public int getHeight() { return height; }
-    public int getOriginalWidth() { return width; }
-    public int getOriginalHeight() { return height; }
-    public int getCropX() { return 0; }
-    public int getCropY() { return 0; }
+    public int getOriginalWidth() { return originalWidth; }
+    public int getOriginalHeight() { return originalHeight; }
+    public int getCropX() { return cropX; }
+    public int getCropY() { return cropY; }
     public boolean isRecycled() { return recycled; }
 
     public Bitmap decode() {
@@ -70,16 +86,20 @@ public final class ImageDecoder {
         org.jetbrains.skia.Bitmap target = null;
         org.jetbrains.skia.Surface surface = null;
         try {
-            int rx = rect != null ? rect.left : 0;
-            int ry = rect != null ? rect.top : 0;
-            int rw = rect != null ? rect.width() : width;
-            int rh = rect != null ? rect.height() : height;
+            int localX = rect != null ? Math.max(0, rect.left) : 0;
+            int localY = rect != null ? Math.max(0, rect.top) : 0;
+            int localR = rect != null ? Math.min(width, rect.right) : width;
+            int localB = rect != null ? Math.min(height, rect.bottom) : height;
+            int rx = cropX + localX;
+            int ry = cropY + localY;
+            int rw = Math.max(1, localR - localX);
+            int rh = Math.max(1, localB - localY);
             int sample = Math.max(1, sampleSize);
             int tw = Math.max(1, (rw + sample - 1) / sample);
             int th = Math.max(1, (rh + sample - 1) / sample);
             target = new org.jetbrains.skia.Bitmap();
             target.allocN32Pixels(tw, th, false);
-            if (sample == 1 && rx >= 0 && ry >= 0 && rw > 0 && rh > 0) {
+            if (sample == 1 && rx >= 0 && ry >= 0 && rx + rw <= originalWidth && ry + rh <= originalHeight) {
                 if (img.readPixels(target, rx, ry)) {
                     Bitmap bmp = Bitmap.fromSkiaBitmapOwned(target);
                     target = null;
@@ -115,8 +135,16 @@ public final class ImageDecoder {
             try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
                 reader.setInput(iis);
                 ImageReadParam param = reader.getDefaultReadParam();
-                if (rect != null) {
-                    param.setSourceRegion(new java.awt.Rectangle(rect.left, rect.top, rect.width(), rect.height()));
+                int localX = rect != null ? Math.max(0, rect.left) : 0;
+                int localY = rect != null ? Math.max(0, rect.top) : 0;
+                int localR = rect != null ? Math.min(width, rect.right) : width;
+                int localB = rect != null ? Math.min(height, rect.bottom) : height;
+                int rx = cropX + localX;
+                int ry = cropY + localY;
+                int rw = Math.max(1, localR - localX);
+                int rh = Math.max(1, localB - localY);
+                if (rect != null || cropX != 0 || cropY != 0 || width != originalWidth || height != originalHeight) {
+                    param.setSourceRegion(new java.awt.Rectangle(rx, ry, rw, rh));
                 }
                 int s = Math.max(1, sampleSize);
                 if (s > 1) param.setSourceSubsampling(s, s, 0, 0);
@@ -128,6 +156,157 @@ public final class ImageDecoder {
         } catch (IOException e) {
             throw new RuntimeException("ImageDecoder.decode failed", e);
         }
+    }
+
+    /**
+     * Detects uniform white or black page borders on [image], returning `{cropX, cropY, cropW, cropH}`.
+     * Scans inward from each of the 4 edges independently (so bleed art on one side never blocks
+     * cropping white/black margins on the other sides) while preserving furigana, page numbers,
+     * and splash pages.
+     */
+    private static int[] detectBorders(org.jetbrains.skia.Image image) {
+        int origW = image.getWidth();
+        int origH = image.getHeight();
+        if (origW < 16 || origH < 16) return new int[] { 0, 0, origW, origH };
+
+        org.jetbrains.skia.Bitmap raster = new org.jetbrains.skia.Bitmap();
+        try {
+            raster.allocN32Pixels(origW, origH, false);
+            if (!image.readPixels(raster, 0, 0)) {
+                return new int[] { 0, 0, origW, origH };
+            }
+            byte[] bgra = raster.peekPixels().getBuffer().getBytes();
+            int stride = origW * 4;
+
+            final int whiteMin = 225;
+            final int blackMax = 30;
+
+            int topMode = classifyHorizontalEdge(bgra, origW, stride, 0, whiteMin, blackMax);
+            int botMode = classifyHorizontalEdge(bgra, origW, stride, origH - 1, whiteMin, blackMax);
+            int leftMode = classifyVerticalEdge(bgra, origH, stride, 0, whiteMin, blackMax);
+            int rightMode = classifyVerticalEdge(bgra, origH, stride, origW - 1, whiteMin, blackMax);
+
+            int top = topMode != 0 ? scanHorizontal(bgra, origW, origH, stride, 0, 1, topMode > 0, whiteMin, blackMax) : 0;
+            int bottom = botMode != 0 ? scanHorizontal(bgra, origW, origH, stride, origH - 1, -1, botMode > 0, whiteMin, blackMax) : origH - 1;
+            int left = leftMode != 0 ? scanVertical(bgra, origW, origH, stride, 0, 1, leftMode > 0, whiteMin, blackMax) : 0;
+            int right = rightMode != 0 ? scanVertical(bgra, origW, origH, stride, origW - 1, -1, rightMode > 0, whiteMin, blackMax) : origW - 1;
+
+            int cropW = right - left + 1;
+            int cropH = bottom - top + 1;
+
+            // Guard against collapsing blank / mostly-white or mostly-black splash pages.
+            if (cropW < (int) (origW * 0.45f) || cropH < (int) (origH * 0.45f)) {
+                return new int[] { 0, 0, origW, origH };
+            }
+            // Ignore negligible 1-2px noise borders.
+            if (left <= 2 && top <= 2 && right >= origW - 3 && bottom >= origH - 3) {
+                return new int[] { 0, 0, origW, origH };
+            }
+            return new int[] { left, top, cropW, cropH };
+        } catch (Throwable ignored) {
+            return new int[] { 0, 0, origW, origH };
+        } finally {
+            try { raster.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static int lumaAt(byte[] bgra, int offset) {
+        int b = bgra[offset] & 0xFF;
+        int g = bgra[offset + 1] & 0xFF;
+        int r = bgra[offset + 2] & 0xFF;
+        return (299 * r + 587 * g + 114 * b) / 1000;
+    }
+
+    /** Returns +1 for white edge, -1 for black edge, 0 for mixed/artwork edge. */
+    private static int classifyHorizontalEdge(byte[] bgra, int w, int stride, int y, int whiteMin, int blackMax) {
+        int row = y * stride;
+        int white = 0;
+        int black = 0;
+        for (int x = 0; x < w; x++) {
+            int l = lumaAt(bgra, row + x * 4);
+            if (l >= whiteMin) white++;
+            else if (l <= blackMax) black++;
+        }
+        int threshold = (w * 9) / 10;
+        if (white >= threshold) return 1;
+        if (black >= threshold) return -1;
+        return 0;
+    }
+
+    /** Returns +1 for white edge, -1 for black edge, 0 for mixed/artwork edge. */
+    private static int classifyVerticalEdge(byte[] bgra, int h, int stride, int x, int whiteMin, int blackMax) {
+        int colOff = x * 4;
+        int white = 0;
+        int black = 0;
+        for (int y = 0; y < h; y++) {
+            int l = lumaAt(bgra, y * stride + colOff);
+            if (l >= whiteMin) white++;
+            else if (l <= blackMax) black++;
+        }
+        int threshold = (h * 9) / 10;
+        if (white >= threshold) return 1;
+        if (black >= threshold) return -1;
+        return 0;
+    }
+
+    private static int scanHorizontal(
+            byte[] bgra, int w, int h, int stride, int startY, int stepY,
+            boolean isWhite, int whiteMin, int blackMax) {
+        int maxContent = Math.max(2, w / 200);
+        int y = startY;
+        while (y >= 0 && y < h) {
+            int row = y * stride;
+            int content = 0;
+            int run = 0;
+            boolean hasContent = false;
+            for (int x = 0; x < w; x++) {
+                int l = lumaAt(bgra, row + x * 4);
+                boolean isContent = isWhite ? (l < whiteMin) : (l > blackMax);
+                if (isContent) {
+                    content++;
+                    run++;
+                    if (content > maxContent || run >= 3) {
+                        hasContent = true;
+                        break;
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+            if (hasContent) return y;
+            y += stepY;
+        }
+        return startY;
+    }
+
+    private static int scanVertical(
+            byte[] bgra, int w, int h, int stride, int startX, int stepX,
+            boolean isWhite, int whiteMin, int blackMax) {
+        int maxContent = Math.max(2, h / 200);
+        int x = startX;
+        while (x >= 0 && x < w) {
+            int colOff = x * 4;
+            int content = 0;
+            int run = 0;
+            boolean hasContent = false;
+            for (int y = 0; y < h; y++) {
+                int l = lumaAt(bgra, y * stride + colOff);
+                boolean isContent = isWhite ? (l < whiteMin) : (l > blackMax);
+                if (isContent) {
+                    content++;
+                    run++;
+                    if (content > maxContent || run >= 3) {
+                        hasContent = true;
+                        break;
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+            if (hasContent) return x;
+            x += stepX;
+        }
+        return startX;
     }
 
     public static Bitmap decode$default(ImageDecoder self, Rect rect, int sampleSize, int mask, Object marker) {
@@ -193,7 +372,13 @@ public final class ImageDecoder {
                     skia = null;
                 }
                 if (skia != null) {
-                    return new ImageDecoder(null, skia.getWidth(), skia.getHeight(), skia);
+                    int origW = skia.getWidth();
+                    int origH = skia.getHeight();
+                    if (cropBorders) {
+                        int[] crop = detectBorders(skia);
+                        return new ImageDecoder(null, origW, origH, crop[0], crop[1], crop[2], crop[3], skia);
+                    }
+                    return new ImageDecoder(null, origW, origH, 0, 0, origW, origH, skia);
                 }
                 Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName(
                         new ImageDecoder(bytes, 1, 1).detectFormatName(bytes));
