@@ -6,7 +6,7 @@ import android.view.animation.Interpolator;
 /** Desktop shim for android.widget.Scroller (time-based, AndroidX-compatible surface). */
 public class Scroller {
     private int startX, startY, dx, dy, finalX, finalY, currX, currY;
-    private long startTime;
+    private long startTimeNanos;
     private int duration;
     private boolean finished = true;
     private final Interpolator interpolator;
@@ -39,7 +39,7 @@ public class Scroller {
         this.currX = startX;
         this.currY = startY;
         this.duration = Math.max(0, duration);
-        this.startTime = System.currentTimeMillis();
+        this.startTimeNanos = System.nanoTime();
         // Android semantics: even duration-0 scrolls are not finished until
         // the first computeScrollOffset() call snaps to the final position.
         this.finished = false;
@@ -72,14 +72,15 @@ public class Scroller {
 
     public boolean computeScrollOffset() {
         if (finished) return false;
-        long elapsed = System.currentTimeMillis() - startTime;
-        if (elapsed >= duration) {
+        long elapsedNanos = System.nanoTime() - startTimeNanos;
+        long durationNanos = (long) duration * 1_000_000L;
+        if (duration <= 0 || elapsedNanos >= durationNanos) {
             currX = finalX;
             currY = finalY;
             finished = true;
             return true;
         }
-        float t = (float) elapsed / duration;
+        float t = (float) ((double) elapsedNanos / (double) durationNanos);
         float interp = interpolator != null ? interpolator.getInterpolation(t) : decelerate(t);
         currX = startX + Math.round(dx * interp);
         currY = startY + Math.round(dy * interp);

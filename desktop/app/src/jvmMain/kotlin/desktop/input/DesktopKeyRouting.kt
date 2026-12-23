@@ -81,6 +81,8 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_ESCAPE -> Key.Escape
         AwtKeyEvent.VK_ENTER -> if (!hasCommandMod) Key.Enter else null
         AwtKeyEvent.VK_A -> if (!hasCommandMod) Key.A else null
+        AwtKeyEvent.VK_J -> if (!hasCommandMod) Key.J else null
+        AwtKeyEvent.VK_K -> if (!hasCommandMod) Key.K else null
         AwtKeyEvent.VK_M -> if (!hasCommandMod) Key.M else null
         AwtKeyEvent.VK_N -> if (!hasCommandMod) Key.N else null
         AwtKeyEvent.VK_O -> if (!hasCommandMod) Key.O else null

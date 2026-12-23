@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -134,6 +135,17 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
     var initError by remember { mutableStateOf<String?>(null) }
     var assistUrl by remember { mutableStateOf<String?>(null) }
     var frameTick by remember { mutableIntStateOf(0) }
+    val invalidateChannel = remember { kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED) }
+    val requestFrame: () -> Unit = remember(invalidateChannel) {
+        { invalidateChannel.trySend(Unit) }
+    }
+    LaunchedEffect(invalidateChannel) {
+        for (ignored in invalidateChannel) {
+            withFrameNanos {
+                frameTick++
+            }
+        }
+    }
 
     var ocrPopupState by remember { mutableStateOf<DesktopOcrPopupState?>(null) }
     var ocrPopupVisible by remember { mutableStateOf(false) }
@@ -534,10 +546,10 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 else -> host.key(key)
             }
         }
-        desktopand.ViewHooks.setInvalidateHook { frameTick++ }
+        desktopand.ViewHooks.setInvalidateHook { requestFrame() }
         desktopand.ViewHooks.setLayoutHook {
             host.markLayout()
-            frameTick++
+            requestFrame()
         }
         onDispose {
             desktopand.ViewHooks.setInvalidateHook(null)
@@ -771,7 +783,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     .onSizeChanged { host.layout(it.width, it.height) }
                     .desktopTouchInput(
                         host.viewHost,
-                        onEvent = { frameTick++ },
+                        onEvent = requestFrame,
                         onScrollAt = { deltaY, x, y, isCtrlPressed, eventTime ->
                             eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isOcrPopupOpen = ocrPopupVisible
                             eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode = prefs.desktopCursorPanMode().get()
@@ -1277,35 +1289,24 @@ private class ReaderHost(
     }
 
     fun hoverAt(x: Float, y: Float, isShiftPressed: Boolean, cursorPanMode: Boolean, eventTime: Long): Boolean {
-        val iv = activeOcrImageView(x, y) ?: return false
-        val loc = IntArray(2)
-        iv.getLocationInWindow(loc)
-        val localX = x - loc[0]
-        val localY = y - loc[1]
-        var handled = false
-        if (cursorPanMode && iv.isZoomedIn()) {
-            handled = iv.handleCursorPanHover(localX, localY) || handled
-        }
-        if (isShiftPressed) {
-            handled = iv.handleShiftHover(localX, localY, eventTime) || handled
-        }
-        return handled
+        val viewer = getViewer() ?: return false
+        val meta = if (isShiftPressed) android.view.KeyEvent.META_SHIFT_ON else 0
+        val ev = android.view.MotionEvent.obtain(eventTime, eventTime, android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, meta)
+        if (viewer.handleGenericMotionEvent(ev)) return true
+        // handleGenericMotionEvent returns false for hover after scheduling OCR/cursor-pan;
+        // trigger a redraw if either mode is active so overlays/pan update immediately.
+        return isShiftPressed || cursorPanMode
     }
 
     fun wheelAt(delta: Float, x: Float, y: Float, isCtrlPressed: Boolean, eventTime: Long) {
-        val iv = activeOcrImageView(x, y)
         val viewer = getViewer()
         val vScroll = -delta
-        if (iv != null && viewer is PagerViewer && (isCtrlPressed || iv.isZoomedIn() || eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode)) {
-            val loc = IntArray(2)
-            iv.getLocationInWindow(loc)
-            val localX = x - loc[0]
-            val localY = y - loc[1]
-            if (isCtrlPressed || eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.cursorPanMode) {
-                if (iv.zoomByWheel(vScroll, localX, localY, eventTime)) return
-            } else if (iv.isZoomedIn()) {
-                if (iv.panVerticallyByWheel(vScroll)) return
+        if (viewer != null && vScroll != 0f) {
+            val meta = if (isCtrlPressed) android.view.KeyEvent.META_CTRL_ON else 0
+            val ev = android.view.MotionEvent.obtain(eventTime, eventTime, android.view.MotionEvent.ACTION_SCROLL, x, y, meta).apply {
+                setAxisScroll(vScroll, 0f)
             }
+            if (viewer.handleGenericMotionEvent(ev)) return
         }
         wheel(delta)
     }
@@ -1331,14 +1332,17 @@ private class ReaderHost(
     fun key(key: Key): Boolean {
         val androidCode = androidKeyCode(key)
         val viewer = getViewer()
-        if (viewer != null) {
-            // Real viewers act on ACTION_UP (see PagerViewer.handleKeyEvent);
-            // dispatch Down+Up like the Android key pipeline does.
+        if (viewer != null && androidCode != 0) {
+            var metaState = 0
+            if (desktop.input.DesktopKeyRouting.isShiftDown) metaState = metaState or android.view.KeyEvent.META_SHIFT_ON
+            if (desktop.input.DesktopKeyRouting.isCtrlDown) metaState = metaState or android.view.KeyEvent.META_CTRL_ON
+            // Real viewers act on ACTION_DOWN (Space/J/K) or ACTION_UP (arrows/PageUp/Down);
+            // dispatch Down+Up with live modifier state like the Android key pipeline does.
             val downHandled = viewer.handleKeyEvent(
-                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, androidCode),
+                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, androidCode, metaState),
             )
             val upHandled = viewer.handleKeyEvent(
-                android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, androidCode),
+                android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, androidCode, metaState),
             )
             if (downHandled || upHandled) return true
         }
@@ -1370,6 +1374,8 @@ private class ReaderHost(
         Key.VolumeDown -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
         Key.VolumeUp -> android.view.KeyEvent.KEYCODE_VOLUME_UP
         Key.Spacebar -> android.view.KeyEvent.KEYCODE_SPACE
+        Key.J -> android.view.KeyEvent.KEYCODE_J
+        Key.K -> android.view.KeyEvent.KEYCODE_K
         Key.Escape -> android.view.KeyEvent.KEYCODE_ESCAPE
         Key.MoveHome -> android.view.KeyEvent.KEYCODE_MOVE_HOME
         Key.MoveEnd -> android.view.KeyEvent.KEYCODE_MOVE_END

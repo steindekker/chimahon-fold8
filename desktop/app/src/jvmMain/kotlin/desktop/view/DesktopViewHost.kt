@@ -6,6 +6,8 @@ import android.view.ViewParent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import org.jetbrains.skia.Image
 
@@ -175,7 +177,8 @@ fun Modifier.desktopTouchInput(
                         }
                     }
                 } else if (!activeTouch && onHover != null) {
-                    val shift = desktop.input.DesktopKeyRouting.isShiftDown
+                    val shift = event.keyboardModifiers.isShiftPressed || desktop.input.DesktopKeyRouting.isShiftDown
+                    eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isShiftHeld = shift
                     if (onHover(change.position.x, change.position.y, shift, System.currentTimeMillis())) {
                         onEvent()
                     }
@@ -194,12 +197,14 @@ fun Modifier.desktopTouchInput(
                     }
                 }
                 PointerEventType.Scroll -> {
+                    val ctrl = event.keyboardModifiers.isCtrlPressed || desktop.input.DesktopKeyRouting.isCtrlDown
+                    eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState.isCtrlHeld = ctrl
                     val handled = if (onScrollAt != null) {
                         onScrollAt(
                             change.scrollDelta.y,
                             change.position.x,
                             change.position.y,
-                            desktop.input.DesktopKeyRouting.isCtrlDown,
+                            ctrl,
                             System.currentTimeMillis(),
                         )
                     } else {
