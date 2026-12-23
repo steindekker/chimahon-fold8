@@ -914,7 +914,9 @@ class PagerPageHolder(
             val leftInnerCropped = leftCrop != null && leftCrop.right < 0.995f
             val rightInnerCropped = rightCrop != null && rightCrop.left > 0.005f
             if (leftInnerCropped || rightInnerCropped) {
-                max(baseCenterMargin, (totalH * 0.007f).toInt().coerceIn(6, 14))
+                // Proportional 2% height gap (e.g. 24px at 1x, 48px at 2x) so 1x -> 2x upscale
+                // swaps stay pixel-identical while keeping full-bleed spreads seamless (0px).
+                max(baseCenterMargin, (totalH * 0.020f).toInt().coerceIn(16, 64))
             } else {
                 0
             }
