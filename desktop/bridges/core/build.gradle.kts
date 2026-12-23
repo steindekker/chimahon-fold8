@@ -60,6 +60,8 @@ kotlin {
                 )
                 srcDir(mihonDir().resolve("core/archive/src/main/kotlin")).exclude(
                     "mihon/core/archive/CbzCrypto.kt",
+                    "mihon/core/archive/ZipWriter.kt",
+                    "mihon/core/archive/ArchiveReader.kt",
                 )
             }
             dependencies {
