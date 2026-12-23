@@ -83,10 +83,8 @@ class HttpAnkiConnectTransport : AnkiConnectTransport {
 /**
  * [AnkiCardBridge] implementation backed by Desktop Anki's AnkiConnect JSON-RPC v6 API.
  *
- * When [configuredUrl] is blank, probes `http://127.0.0.1:8765` and the default network
- * gateway (`http://<gateway>:8765`, discovered dynamically from `/proc/net/route`), which
- * automatically connects to a Linux/macOS/Windows host running Anki from Waydroid or an
- * Android emulator without hardcoding any private IP.
+ * When [configuredUrl] is blank, probes `http://127.0.0.1:8765` (and any configured host
+ * gateway) so Chimahon Desktop connects automatically to local Desktop Anki.
  */
 class AnkiConnectBridge(
     private val context: Context? = null,

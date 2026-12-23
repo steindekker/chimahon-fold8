@@ -165,8 +165,6 @@ class OcrPopupDesktopController {
     var popupScreenBounds: RectF? = null
     /** Optional active recursive child popup controller. */
     var childController: OcrPopupDesktopController? = null
-    /** Optional provider returning OCR bubble texts on the current page for AI context grounding. */
-    var requestPageContext: (suspend () -> List<String>)? = null
 
     fun containsScreenPoint(rawX: Float, rawY: Float): Boolean {
         if (childController?.containsScreenPoint(rawX, rawY) == true) return true
@@ -401,13 +399,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         val currentSentence: chimahon.anki.ExampleSentence?,
     )
     var pendingMineOptions by remember { mutableStateOf<PendingOcrMine?>(null) }
-    var pendingAiExplain by remember { mutableStateOf<eu.kanade.tachiyomi.ui.dictionary.AiExplainRequest?>(null) }
     var activeSelectionController by remember { mutableStateOf<NativeSelectionController?>(null) }
     LaunchedEffect(visible, lookupString) {
         if (!visible) {
             nativeTextSelectionActive = false
             pendingMineOptions = null
-            pendingAiExplain = null
             activeSelectionController = null
         } else {
             activeSelectionController = null
@@ -1174,48 +1170,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         }
     }
 
-    val aiExplainEnabled by dictionaryPreferences.aiExplainEnabled().collectAsState()
-    val aiExplainBaseUrl by dictionaryPreferences.aiExplainBaseUrl().collectAsState()
-    val aiExplainApiKey by dictionaryPreferences.aiExplainApiKey().collectAsState()
-    val aiExplainModel by dictionaryPreferences.aiExplainModel().collectAsState()
-    val aiExplainIncludePanelImage by dictionaryPreferences.aiExplainIncludePanelImage().collectAsState()
-    val aiExplainSimpleJapanese by dictionaryPreferences.aiExplainSimpleJapanese().collectAsState()
-    val aiExplainConfig = remember(aiExplainBaseUrl, aiExplainApiKey, aiExplainModel) {
-        eu.kanade.tachiyomi.ui.dictionary.AiExplainConfig(
-            baseUrl = aiExplainBaseUrl,
-            apiKey = aiExplainApiKey,
-            model = aiExplainModel,
-        )
-    }
-    val onExplainTermImpl: ((Int) -> Unit)? = if (aiExplainEnabled) {
-        { index ->
-            val result = results.getOrNull(index)
-            if (result != null) {
-                val baseSentence = currentFrame?.sentence ?: fullText
-                pendingAiExplain = eu.kanade.tachiyomi.ui.dictionary.AiExplainRequest(
-                    term = result.term.expression,
-                    reading = result.term.reading,
-                    matched = result.matched,
-                    glossSummary = summarizeGlossariesForAi(result.term.glossaries),
-                    sentence = baseSentence,
-                    mangaTitle = mediaInfo?.mangaTitle,
-                    simpleJapanese = aiExplainSimpleJapanese,
-                    includePanelImage = aiExplainIncludePanelImage,
-                )
-            }
-        }
-    } else {
-        null
-    }
-    val onExplainTermRef = rememberUpdatedState(onExplainTermImpl)
-    val onExplainTerm: ((Int) -> Unit)? = remember(aiExplainEnabled) {
-        if (aiExplainEnabled) {
-            { idx -> onExplainTermRef.value?.invoke(idx) }
-        } else {
-            null
-        }
-    }
-
     val childDesktopController = remember { OcrPopupDesktopController() }
     val mineCurrentEntryAction = rememberUpdatedState {
         if (!visible || pendingMineOptions != null) {
@@ -1272,10 +1226,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     childPopupRequest = null
                     nativeRecursiveSelection.clear()
                 }
-                true
-            }
-            pendingAiExplain != null -> {
-                pendingAiExplain = null
                 true
             }
             visible -> {
@@ -1953,7 +1903,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                             showNavigationButtons = showNavigationButtons,
                             onAnkiLookup = onAnkiLookup,
                             onAnkiQuickAdd = onAnkiQuickAdd,
-                            onExplainTerm = onExplainTerm,
                             onRecursiveLookup = onRecursiveLookup,
                             onTabSelect = onTabSelect,
                             onBack = onBack,
@@ -1987,13 +1936,13 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             Popup(
                 offset = IntOffset(layoutResult.x.roundToInt(), layoutResult.y.roundToInt()),
                 onDismissRequest = {
-                    if (pendingMineOptions == null && pendingAiExplain == null) {
+                    if (pendingMineOptions == null) {
                         dismissPopup()
                     }
                 },
                 properties = PopupProperties(
                     focusable = dismissOnOutsideTap || nativeTextSelectionActive,
-                    dismissOnClickOutside = dismissOnOutsideTap && pendingMineOptions == null && pendingAiExplain == null,
+                    dismissOnClickOutside = dismissOnOutsideTap && pendingMineOptions == null,
                 ),
             ) {
                 PopupContent()
@@ -2029,68 +1978,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 }
             }
         }
-    }
-
-    pendingAiExplain?.let { req ->
-        val aiScreenshotLoader: (suspend () -> Bitmap?)? =
-            if (screenshot != null || onRequestScreenshot != null) {
-                remember(screenshot, onRequestScreenshot) {
-                    { screenshot ?: onRequestScreenshot?.invoke() }
-                }
-            } else {
-                null
-            }
-        eu.kanade.tachiyomi.ui.dictionary.AiContextExplainPanel(
-            baseRequest = req,
-            config = aiExplainConfig,
-            screenshotLoader = aiScreenshotLoader,
-            pageContextLoader = desktopController?.requestPageContext,
-            onSimpleJapaneseChanged = { dictionaryPreferences.aiExplainSimpleJapanese().set(it) },
-            onIncludePanelImageChanged = { dictionaryPreferences.aiExplainIncludePanelImage().set(it) },
-            onWordLookup = { word, sentence, offset, dpX, dpY ->
-                val cleanQuery = cleanRecursivePopupQuery(word, activeProfile.languageCode)
-                if (cleanQuery.isNotBlank()) {
-                    val dictionaryPaths = runCatching { getDictionaryPaths(context, activeProfile) }
-                        .getOrElse { chimahon.DictionaryPaths() }
-                    val result = runCatching {
-                        repository.lookupWithSearchResolution(cleanQuery, dictionaryPaths, activeProfile)
-                    }.getOrElse {
-                        chimahon.DictionaryRepository.LookupResult2(
-                            results = emptyList(),
-                            styles = emptyList(),
-                            mediaDataUris = emptyMap(),
-                            error = it.message,
-                        )
-                    }
-                    val orderedResults = orderLookupResultsForDisplay(result.results, activeProfile, context)
-                    val matched = orderedResults.firstOrNull()?.matched
-                    if (!matched.isNullOrBlank()) {
-                        val resolvedResult = CompletableDeferred(
-                            chimahon.DictionaryRepository.LookupResult2(
-                                results = orderedResults,
-                                styles = result.styles,
-                                mediaDataUris = result.mediaDataUris,
-                                error = result.error,
-                                session = result.session,
-                            ),
-                        )
-                        val cssScale = density.density
-                        childPopupRequest = RecursivePopupRequest(
-                            query = matched,
-                            sentence = sentence,
-                            sentenceOffset = offset,
-                            tapX = dpX * cssScale,
-                            tapY = dpY * cssScale,
-                            anchorWidth = 0f,
-                            anchorHeight = 0f,
-                            screenAnchor = true,
-                            deferredResult = resolvedResult,
-                        )
-                    }
-                }
-            },
-            onDismiss = { pendingAiExplain = null },
-        )
     }
 
     childPopupRequest?.let { request ->
@@ -2171,60 +2058,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             onDismiss = { pendingMineOptions = null },
         )
     }
-}
-
-private fun summarizeGlossariesForAi(glossaries: Array<chimahon.GlossaryEntry>): String {
-    if (glossaries.isEmpty()) return ""
-    val parts = ArrayList<String>(4)
-    var totalLen = 0
-    for (entry in glossaries) {
-        val text = extractPlainGlossaryText(entry.glossary)
-        if (text.isBlank()) continue
-        val piece = if (entry.dictName.isNotBlank()) "[${entry.dictName}] $text" else text
-        val remaining = 420 - totalLen
-        if (remaining <= 0) break
-        parts.add(if (piece.length > remaining) piece.take(remaining) + "…" else piece)
-        totalLen += piece.length
-        if (parts.size >= 3) break
-    }
-    return parts.joinToString(" | ")
-}
-
-private fun extractPlainGlossaryText(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
-        return trimmed.replace(Regex("\\s+"), " ")
-    }
-    val out = StringBuilder()
-    fun walk(node: Any?) {
-        if (out.length > 260 || node == null) return
-        when (node) {
-            is String -> {
-                val s = node.trim()
-                if (s.isNotEmpty()) {
-                    if (out.isNotEmpty()) out.append("; ")
-                    out.append(s)
-                }
-            }
-            is org.json.JSONArray -> {
-                for (i in 0 until node.length()) {
-                    if (out.length > 260) break
-                    walk(node.opt(i))
-                }
-            }
-            is org.json.JSONObject -> {
-                if (node.optString("type") == "image") return
-                walk(node.opt("content"))
-                walk(node.opt("text"))
-            }
-        }
-    }
-    runCatching {
-        if (trimmed.startsWith("[")) walk(org.json.JSONArray(trimmed))
-        else walk(org.json.JSONObject(trimmed))
-    }
-    return out.toString().replace(Regex("\\s+"), " ").trim()
 }
 
 private val RECURSIVE_EDGE_PUNCT_REGEX =

@@ -16,15 +16,15 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Optional HTTP client for the native host GPU inference daemon (`chimahon-gpu-accel`),
- * enabling native desktop GPU acceleration (CUDA + Vulkan) from inside desktop Android
- * containers/emulators without shipping x86_64 ORT/QNN binaries in the APK.
+ * Optional HTTP client for the local host GPU inference daemon (`chimahon-gpu-accel`),
+ * enabling native desktop GPU acceleration (CUDA + Vulkan) without shipping desktop GPU
+ * runtimes inside the Android APK.
  *
  * - On ARM64 phones/tablets with no explicit URL configured, this client is completely inert
  *   (zero file reads, zero network calls).
- * - On x86/x86_64 environments, it auto-probes the container/emulator default IPv4 gateway
- *   parsed from `/proc/net/route` (falling back to loopback) on [DEFAULT_PORT] with a short
- *   150ms connect timeout and caches health status to avoid repeated latency.
+ * - On desktop environments, it auto-probes loopback (and any configured host gateway) on
+ *   [DEFAULT_PORT] with a short 150ms connect timeout and caches health status to avoid
+ *   repeated latency.
  */
 object HostAcceleratorClient {
     private const val TAG = "ChimahonHostAccel"

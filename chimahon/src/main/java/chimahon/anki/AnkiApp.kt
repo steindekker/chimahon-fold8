@@ -96,7 +96,7 @@ object AnkiAppSelection {
  * Selects the active [AnkiCardBridge]:
  * - Explicit [AnkiAppSelection.ANKI_CONNECT_PACKAGE] -> [AnkiConnectBridge]
  * - Installed AnkiDroid (or compatible fork) -> [AnkiDroidBridge]
- * - Automatic fallback when no AnkiDroid app is installed (e.g. Waydroid / desktop emulator) -> [AnkiConnectBridge]
+ * - Automatic fallback when no AnkiDroid app is installed (e.g. desktop JVM) -> [AnkiConnectBridge]
  */
 object AnkiBridgeFactory {
     fun create(

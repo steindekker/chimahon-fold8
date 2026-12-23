@@ -36,7 +36,7 @@ Enable **Hoshi Omakase Setup** in **More → Settings → Anki** to set up Japan
 
 - **Image Upscaler** — HoshiKanji 2x (Fold 8 NPU / Host GPU) + IllustrationJaNai 2x (Vulkan fallback). *Enabled by default · Reader → Settings → General → Image upscaler.*
 - **Hayai OCR v2.7** — Runs on 2x upscaled pages for cleaner kanji/furigana recognition. *More → Settings → OCR → Hayai OCR.*
-- **Desktop / Waydroid (144Hz)** — Host GPU offload, off-UI-thread `HARDWARE` bitmap swaps, AnkiConnect bridge, Shift-hover OCR, scroll zoom, and `Z` hover-pan. *Automatic on x86.*
+- **Native Desktop (144Hz, 4K)** — JVM/Compose desktop build with host GPU upscaling & Hayai OCR offload, AnkiConnect mining, per-page double-page auto-crop, Shift-hover OCR, smooth cursor zoom, and desktop keyboard/mouse shortcuts.
 - **Archive Manga** — Archive finished or backlog series out of your main library with long-press reveal. *Long-press entry → Archive.*
 
 ## 📥 Download

@@ -250,25 +250,6 @@ class DictionaryPreferences(
     fun ankiConnectUrl() = preferenceStore.getString("pref_anki_connect_url", AnkiAppSelection.DEFAULT_ANKI_CONNECT_URL)
 
     // -------------------------------------------------------------------------
-    // AI In-Context Explainer (Gemini / OpenAI-compatible / Copy-to-Gemini)
-    // -------------------------------------------------------------------------
-
-    fun aiExplainEnabled() = preferenceStore.getBoolean("pref_ai_explain_enabled", true)
-
-    fun aiExplainBaseUrl() = preferenceStore.getString(
-        "pref_ai_explain_base_url",
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-    )
-
-    fun aiExplainApiKey() = preferenceStore.getString("pref_ai_explain_api_key", "")
-
-    fun aiExplainModel() = preferenceStore.getString("pref_ai_explain_model", "gemini-2.5-flash")
-
-    fun aiExplainIncludePanelImage() = preferenceStore.getBoolean("pref_ai_explain_include_panel_image", false)
-
-    fun aiExplainSimpleJapanese() = preferenceStore.getBoolean("pref_ai_explain_simple_japanese", false)
-
-    // -------------------------------------------------------------------------
     // Legacy flat-key READERS — only used for one-time migration.
     // -------------------------------------------------------------------------
 
