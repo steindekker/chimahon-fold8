@@ -52,8 +52,12 @@ public class AssetManager {
         String[] devRoots = {
             "app/src/main/assets",
             "chimahon/src/main/assets",
+            "../hoshi-card/src/main/assets",
+            "third_party/hoshi-card/src/main/assets",
             "../../app/src/main/assets",
             "../../chimahon/src/main/assets",
+            "../../../hoshi-card/src/main/assets",
+            "../../third_party/hoshi-card/src/main/assets",
             "desktop/build/chimahon-desktop/res/assets",
             "../build/chimahon-desktop/res/assets",
         };

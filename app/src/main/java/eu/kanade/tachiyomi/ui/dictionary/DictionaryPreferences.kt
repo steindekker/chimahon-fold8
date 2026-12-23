@@ -242,10 +242,12 @@ class DictionaryPreferences(
     }
 
     // -------------------------------------------------------------------------
-    // Anki app (AnkiDroid or an AnkiDroid-API-compatible fork)
+    // Anki app (AnkiDroid, a compatible fork, or Desktop Anki via AnkiConnect)
     // -------------------------------------------------------------------------
 
     fun ankiAppPackage() = preferenceStore.getString("pref_anki_app_package", AnkiAppSelection.DEFAULT_PACKAGE)
+
+    fun ankiConnectUrl() = preferenceStore.getString("pref_anki_connect_url", AnkiAppSelection.DEFAULT_ANKI_CONNECT_URL)
 
     // -------------------------------------------------------------------------
     // Legacy flat-key READERS — only used for one-time migration.
@@ -350,4 +352,10 @@ class DictionaryPreferences(
     override fun wordAudioLocalUri() = preferenceStore.getString("pref_word_audio_local_uri", "")
 
     override fun wordAudioLocalEnabled() = preferenceStore.getBoolean("pref_word_audio_local_enabled", false)
+
+    /** Catalog version of the standalone offline audio database, if installed from setup.json. */
+    override fun wordAudioLocalVersion() = preferenceStore.getString("pref_word_audio_local_version", "")
+
+    /** Catalog SHA-256 of the standalone offline audio database, if installed from setup.json. */
+    override fun wordAudioLocalSha256() = preferenceStore.getString("pref_word_audio_local_sha256", "")
 }

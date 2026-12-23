@@ -29,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
@@ -82,6 +84,7 @@ fun main(args: Array<String>) {
     // Patch R id fields before moko's MR.strings initializes (R jars ship zero ids).
     ResourceTable.warm()
     val startExtensions = args.firstOrNull() == "extensions"
+    val startOmakase = args.firstOrNull() == "omakase"
     val startSourceId = args.firstOrNull()?.removePrefix("source:")?.toLongOrNull()
     val startMangaId = args.firstOrNull()?.removePrefix("manga:")?.toLongOrNull()
     val favoriteMangaId = args.firstOrNull()?.removePrefix("favorite:")?.toLongOrNull()
@@ -92,10 +95,20 @@ fun main(args: Array<String>) {
     // First launch on the default route: choose the Chimahon folder here,
     // before anything is created, so internal and normal files are born in
     // it. No migration is ever needed (or performed).
-    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
+    if (!startExtensions && !startOmakase && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
         chooseChimahonRoot()
     }
     val app = bootDesktop()
+    val uiScaleOverride = resolveDesktopUiScaleOverride()
+    if (uiScaleOverride != null) {
+        val dm = app.resources.displayMetrics
+        dm.density = uiScaleOverride
+        dm.scaledDensity = uiScaleOverride
+        dm.densityDpi = kotlin.math.round(160f * uiScaleOverride).toInt()
+        dm.xdpi = dm.densityDpi.toFloat()
+        dm.ydpi = dm.densityDpi.toFloat()
+        System.err.println("[desktop] HiDPI UI scale override: ${uiScaleOverride}x")
+    }
     val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
     if (!dictPrefs.popupWidth().isSet()) dictPrefs.popupWidth().set(400)
     if (!dictPrefs.popupHeight().isSet()) dictPrefs.popupHeight().set(420)
@@ -107,7 +120,12 @@ fun main(args: Array<String>) {
         }
     }
     application {
-        val windowState = rememberWindowState(width = 1100.dp, height = 800.dp)
+        val awtScale = currentAwtDisplayScale()
+        val windowScaleFactor = if (uiScaleOverride != null && awtScale <= 1.05f) uiScaleOverride else 1f
+        val windowState = rememberWindowState(
+            width = (1100f * windowScaleFactor).dp,
+            height = (800f * windowScaleFactor).dp,
+        )
         val toggleFullscreen = {
             windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
                 WindowPlacement.Floating
@@ -120,12 +138,20 @@ fun main(args: Array<String>) {
             title = "Chimahon Desktop",
             state = windowState,
         ) {
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = if (uiScaleOverride != null && (baseDensity.density <= 1.05f || hasExplicitUiScaleOverride())) {
+                Density(density = uiScaleOverride, fontScale = baseDensity.fontScale)
+            } else {
+                baseDensity
+            }
+            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-            val liveConfig = remember(maxWidth, maxHeight) {
+            val liveConfig = remember(maxWidth, maxHeight, effectiveDensity.density) {
                 android.content.res.Configuration().apply {
                     screenWidthDp = maxWidth.value.toInt().coerceAtLeast(1)
                     screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
                     smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
+                    densityDpi = kotlin.math.round(160f * effectiveDensity.density).toInt()
                     orientation = if (maxWidth > maxHeight) {
                         android.content.res.Configuration.ORIENTATION_LANDSCAPE
                     } else {
@@ -197,6 +223,7 @@ fun main(args: Array<String>) {
                                     onExitAtRoot = { exitApplication() },
                                 )
                                 startExtensions -> ExtensionsScreen()
+                                startOmakase -> eu.kanade.presentation.more.settings.screen.HoshiOmakaseScreen
                                 startMangaId != null -> MangaScreen(startMangaId, true)
                                 favoriteMangaId != null -> MangaScreen(favoriteMangaId, true)
                                 startSourceId != null -> BrowseSourceScreen(startSourceId, GetRemoteManga.QUERY_POPULAR)
@@ -290,7 +317,7 @@ fun main(args: Array<String>) {
                             // MainActivity.ShowOnboarding() so the storage
                             // folder can be picked before anything else.
                             // Verification routes skip the gate.
-                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
+                            if (!startExtensions && !startOmakase && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
                                 ShowDesktopOnboarding(navigator)
                             }
                             Box(modifier = Modifier.fillMaxSize()) {
@@ -304,9 +331,84 @@ fun main(args: Array<String>) {
                 }
             }
             }
+            }
         }
     }
 }
+
+private fun hasExplicitUiScaleOverride(): Boolean =
+    !System.getProperty("chimahon.uiScale").isNullOrBlank() ||
+        !System.getenv("CHIMAHON_UI_SCALE").isNullOrBlank()
+
+private fun currentAwtDisplayScale(): Float = runCatching {
+    val scale = java.awt.GraphicsEnvironment
+        .getLocalGraphicsEnvironment()
+        .defaultScreenDevice
+        .defaultConfiguration
+        .defaultTransform
+        .scaleX
+        .toFloat()
+    if (scale > 0f) scale else 1f
+}.getOrDefault(1f)
+
+/**
+ * Resolves a HiDPI UI scale factor when running on Linux Wayland under XWayland
+ * (e.g. xwayland-satellite on Niri/Hyprland/Sway) where Java2D reports scale=1.0
+ * on physical 4K screens and OpenJDK X11 ignores fractional sun.java2d.uiScale.
+ */
+private fun resolveDesktopUiScaleOverride(): Float? {
+    val explicit = (System.getProperty("chimahon.uiScale") ?: System.getenv("CHIMAHON_UI_SCALE"))
+        ?.trim()
+        ?.toFloatOrNull()
+        ?.takeIf { it in 0.5f..4.0f }
+    if (explicit != null) return explicit
+
+    val isLinux = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
+    if (!isLinux) return null
+    if (System.getenv("WAYLAND_DISPLAY").isNullOrBlank()) return null
+    if (currentAwtDisplayScale() > 1.05f) return null
+
+    // 1. Niri Wayland compositor: read active output's logical fractional scale.
+    if (!System.getenv("NIRI_SOCKET").isNullOrBlank()) {
+        readCommandOutput("niri", "msg", "-j", "focused-output")?.let { json ->
+            Regex("\"logical\"\\s*:\\s*\\{[^}]*\"scale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
+                .find(json)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toFloatOrNull()
+                ?.takeIf { it in 1.05f..4.0f }
+                ?.let { return it }
+        }
+    }
+
+    // 2. Hyprland compositor: read focused monitor's scale.
+    if (!System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) {
+        readCommandOutput("hyprctl", "monitors", "-j")?.let { json ->
+            Regex("\"focused\"\\s*:\\s*true[^{}]*\"scale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)|\"scale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)[^{}]*\"focused\"\\s*:\\s*true")
+                .find(json)
+                ?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toFloatOrNull() }
+                ?.takeIf { it in 1.05f..4.0f }
+                ?.let { return it }
+        }
+    }
+
+    // 3. Standard desktop scale env vars.
+    for (env in listOf("QT_SCALE_FACTOR", "GDK_SCALE")) {
+        System.getenv(env)?.trim()?.toFloatOrNull()?.takeIf { it in 1.05f..4.0f }?.let { return it }
+    }
+    return null
+}
+
+private fun readCommandOutput(vararg cmd: String): String? = runCatching {
+    val proc = ProcessBuilder(*cmd).redirectErrorStream(false).start()
+    val finished = proc.waitFor(1_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+    if (!finished) {
+        proc.destroyForcibly()
+        return@runCatching null
+    }
+    if (proc.exitValue() != 0) return@runCatching null
+    proc.inputStream.bufferedReader().use { it.readText() }
+}.getOrNull()
 
 /**
  * Resolves the single Chimahon root folder before any app state is created.

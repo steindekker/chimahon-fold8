@@ -652,16 +652,27 @@ fun OcrLookupPopup(
     val minShrinkHeightPx = with(density) { 140.dp.toPx() }
     val minShrinkWidthPx = with(density) { 160.dp.toPx() }
 
-    val screenshotFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.SCREENSHOT)
+    val effectiveFieldMapForMarkers = remember(ankiFieldMap, ankiModel) {
+        if (
+            (ankiModel.isBlank() || chimahon.anki.HoshiPreset.isHoshiModel(ankiModel)) &&
+            chimahon.anki.LapisPreset.isBlankFieldMap(ankiFieldMap)
+        ) {
+            chimahon.anki.HoshiPreset.defaultFieldMapJson
+        } else {
+            ankiFieldMap
+        }
     }
 
-    val coverFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.COVER)
+    val screenshotFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.SCREENSHOT)
     }
 
-    val sentenceAudioFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.SENTENCE_AUDIO)
+    val coverFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.COVER)
+    }
+
+    val sentenceAudioFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.SENTENCE_AUDIO)
     }
 
     fun performAnkiLookup(
@@ -712,7 +723,7 @@ fun OcrLookupPopup(
                     if (noteIds.isEmpty()) return@launch
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         updateStatus(expression, noteIds.first())
-                        chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                        chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(noteIds)
                         // Screen lookup hosts this popup in a service-owned overlay that
                         // would otherwise stay on top of the Anki browser.
                         (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
@@ -783,7 +794,7 @@ fun OcrLookupPopup(
                                 }
                                 is AnkiResult.OpenCard -> {
                                     updateStatus(result.term.expression, ankiResult.noteId)
-                                    chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                    chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                                     (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                                 }
                                 else -> {}
@@ -874,7 +885,7 @@ fun OcrLookupPopup(
                             }
                             is AnkiResult.OpenCard -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
-                                chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                                 (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                             }
                             is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)

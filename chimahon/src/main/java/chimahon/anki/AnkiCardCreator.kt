@@ -17,6 +17,9 @@ import chimahon.audio.WordAudioResult
 import chimahon.audio.WordAudioService
 import chimahon.dictionary.findDictionaryFolder
 import chimahon.dictionary.readDictionaryIndex
+import chimahon.hoshi.HoshiCardData
+import hoshi.card.CardEnricher
+import hoshi.card.HoshiCardFields
 import eu.kanade.tachiyomi.network.NetworkHelper
 import java.io.File
 import okhttp3.Request
@@ -70,6 +73,7 @@ object Marker {
     const val GLOSSARY_FIRST = "glossary-first"
     const val GLOSSARY_FIRST_NO_DICT = "glossary-first-no-dictionary"
     const val GLOSSARY_FIRST_BRIEF = "glossary-first-brief"
+    const val GLOSSARY_FIRST_DICTIONARY = "glossary-first-dictionary"
     const val MONOLINGUAL_DEFINITION = "monolingual-definition"
     const val BILINGUAL_DEFINITION = "bilingual-definition"
     const val SENTENCE = "sentence"
@@ -126,7 +130,7 @@ object Marker {
 
         // Glossary variants
         GLOSSARY_BRIEF, GLOSSARY_PLAIN, GLOSSARY_PLAIN_NO_DICT, GLOSSARY_NO_DICT,
-        GLOSSARY_FIRST, GLOSSARY_FIRST_NO_DICT, GLOSSARY_FIRST_BRIEF,
+        GLOSSARY_FIRST, GLOSSARY_FIRST_NO_DICT, GLOSSARY_FIRST_BRIEF, GLOSSARY_FIRST_DICTIONARY,
         MONOLINGUAL_DEFINITION, BILINGUAL_DEFINITION,
 
         // Sentence/Cloze
@@ -148,7 +152,7 @@ object Marker {
 
         // Other
         SENTENCE_AUDIO, POPUP_SELECTION_TEXT,
-    )
+    ) + HoshiCardFields.All // hoshi-card fields, filled by HoshiCardRender
 
     val ALL_WITH_TODO: List<String> = ALL
 
@@ -237,16 +241,28 @@ object AnkiCardCreator {
     private const val SENTENCE_AUDIO_MEDIA_PLACEHOLDER = "chimahon_sentence_audio_pending.m4a"
     private val duplicateGate = AnkiDuplicateGate()
     @Volatile
-    internal var bridgeFactory: (Context) -> AnkiCardBridge = ::AnkiDroidBridge
+    internal var bridgeFactory: (Context) -> AnkiCardBridge = AnkiBridgeFactory::create
     @Volatile
     internal var fieldMapParser: (String) -> Map<String, String> = ::parseFieldMap
+    @Volatile
+    internal var cardEnricherProvider: () -> CardEnricher = HoshiCardData::currentEnricher
+    @Volatile
+    internal var remoteImageFetcher: suspend (String) -> PreparedAnkiMediaPayload? = ::fetchRemoteImagePayload
 
     internal fun resetBridgeFactoryForTests() {
-        bridgeFactory = ::AnkiDroidBridge
+        bridgeFactory = AnkiBridgeFactory::create
     }
 
     internal fun resetFieldMapParserForTests() {
         fieldMapParser = ::parseFieldMap
+    }
+
+    internal fun resetCardEnricherProviderForTests() {
+        cardEnricherProvider = HoshiCardData::currentEnricher
+    }
+
+    internal fun resetRemoteImageFetcherForTests() {
+        remoteImageFetcher = ::fetchRemoteImagePayload
     }
 
     private data class DictionaryMediaReference(
@@ -292,6 +308,8 @@ object AnkiCardCreator {
         offset: Int = -1,
         media: MediaInfo? = null,
         screenshotBytes: ByteArray? = null,
+        webImageUrl: String? = null,
+        webImageFallbackUrl: String? = null,
         coverBytes: ByteArray? = null,
         sentenceAudioBytes: ByteArray? = null,
         sentenceAudioExtension: String = "m4a",
@@ -318,11 +336,12 @@ object AnkiCardCreator {
         }
         return try {
             val effectiveDeck = deck.ifBlank { bridge.ensureDefaultDeckName() }
-            val effectiveModel = if (model.isBlank()) {
-                bridge.ensureLapisModelName()
-            } else {
-                model
+            val effectiveModel = when {
+                model.isBlank() -> bridge.ensureLapisModelName()
+                HoshiPreset.isHoshiModel(model) -> bridge.ensureHoshiModelName().ifBlank { model }
+                else -> model
             }
+            val hoshiModel = HoshiPreset.isHoshiModel(effectiveModel)
             val effectiveFieldMapJson = if (
                 LapisPreset.isBundledModelName(effectiveModel) &&
                 LapisPreset.isBlankFieldMap(fieldMapJson)
@@ -337,13 +356,24 @@ object AnkiCardCreator {
                 return AnkiResult.NotConfigured
             }
 
-            val fieldMap = fieldMapParser(effectiveFieldMapJson)
-            val cloze = if (sentence.isNotEmpty() && offset >= 0) {
+            val fieldMap = if (hoshiModel && LapisPreset.isBlankFieldMap(effectiveFieldMapJson)) {
+                HoshiPreset.defaultFieldMap
+            } else {
+                fieldMapParser(effectiveFieldMapJson)
+            }
+            val cloze = if (hoshiModel) {
+                // The Hoshi note type splits the sentence exactly as Hoshi Reader does.
+                val boldTarget = selection?.takeIf { it.isNotEmpty() } ?: result.matched
+                HoshiCardRendering.cloze(sentence, offset, boldTarget, result.term.expression, result.term.reading)
+            } else if (sentence.isNotEmpty() && offset >= 0) {
                 // Use result.matched (the exact surface form the dictionary engine consumed)
                 // so the bold window is precisely the word that was looked up, not the base form.
                 // If the caller provided a manual selection override, use that instead.
                 val boldTarget = selection?.takeIf { it.isNotEmpty() } ?: result.matched
                 buildCloze(sentence, offset, result.term.expression, result.term.reading, boldTarget)
+            } else if (sentence.isNotEmpty()) {
+                val boldTarget = selection?.takeIf { it.isNotEmpty() } ?: result.matched
+                HoshiCardRendering.cloze(sentence, -1, boldTarget, result.term.expression, result.term.reading)
             } else {
                 null
             }
@@ -393,6 +423,17 @@ object AnkiCardCreator {
                 else -> null
             }
             val exportMedia = ExportMediaContext()
+            val hoshiRender = withContext(Dispatchers.IO) {
+                HoshiCardRendering.prepare(
+                    enricher = cardEnricherProvider,
+                    expression = result.term.expression,
+                    reading = result.term.reading,
+                    sentence = sentence,
+                    templates = fieldMap.values + tags,
+                    hoshiModel = hoshiModel,
+                    cloze = cloze,
+                )
+            }
             val exportOptions = withContext(Dispatchers.IO) {
                 val names = (dictionaryOrder + dictionaryCategories.keys).distinct()
                 val sourceTitleByDirName = resolveSourceTitles(context, names)
@@ -406,7 +447,7 @@ object AnkiCardCreator {
             val fieldsWithPlaceholders = withContext(Dispatchers.Default) {
                 buildFields(
                     result,
-                    fieldMap,
+                    fieldMap.mapValues { (_, template) -> hoshiRender.protect(template) },
                     cloze,
                     media,
                     SCREENSHOT_MEDIA_PLACEHOLDER.takeIf { hasScreenshotMarker },
@@ -419,7 +460,7 @@ object AnkiCardCreator {
                     exportMedia,
                     exportOptions,
                     coverFilename = COVER_MEDIA_PLACEHOLDER.takeIf { hasCoverMarker },
-                )
+                ).mapValues { (_, value) -> hoshiRender.fill(value) }
             }
             val tagsWithPlaceholders = withContext(Dispatchers.Default) {
                 // Split configured tags before rendering markers so commas from a
@@ -427,7 +468,7 @@ object AnkiCardCreator {
                 tags.split(",")
                     .map { template ->
                         formatField(
-                            template,
+                            hoshiRender.protect(template),
                             result,
                             cloze,
                             media,
@@ -441,12 +482,20 @@ object AnkiCardCreator {
                             exportMedia,
                             exportOptions,
                             coverFilename = COVER_MEDIA_PLACEHOLDER.takeIf { hasCoverMarker },
-                        )
+                        ).let(hoshiRender::fill)
                     }
             }
+            val screenshotPayload = when {
+                hasScreenshotMarker && !webImageUrl.isNullOrBlank() ->
+                    remoteImageFetcher(webImageUrl)
+                        ?: webImageFallbackUrl
+                            ?.takeIf { it.isNotBlank() && it != webImageUrl }
+                            ?.let { remoteImageFetcher(it) }
+                screenshotBytes != null -> PreparedAnkiMediaPayload(generateScreenshotFilename(screenshotBytes), screenshotBytes)
+                else -> null
+            }
             val preparedMedia = PreparedAnkiCardMedia(
-                screenshot = screenshotBytes
-                    ?.let { PreparedAnkiMediaPayload(generateScreenshotFilename(it), it) },
+                screenshot = screenshotPayload,
                 cover = if (hasCoverMarker && coverBytes != null) prepareCoverPayload(coverBytes) else null,
                 wordAudio = if (hasWordAudioMarker) prepareWordAudioPayload(result) else null,
                 dictionaryMedia = prepareDictionaryMedia(exportMedia),
@@ -1071,7 +1120,7 @@ object AnkiCardCreator {
         )
     }
 
-    private fun calculateBodyKana(expression: String, reading: String): String {
+    internal fun calculateBodyKana(expression: String, reading: String): String {
         if (reading.isEmpty()) return expression
         if (expression == reading) return expression
 
@@ -1154,6 +1203,10 @@ object AnkiCardCreator {
             styles = styles,
             exportMedia = exportMedia,
         )
+        // The dictionary of the glossary {glossary-first} renders.
+        Marker.GLOSSARY_FIRST_DICTIONARY ->
+            (glossaryIndex?.let { result.term.glossaries.getOrNull(it) } ?: result.term.glossaries.firstOrNull())
+                ?.let { escapeHtml(it.dictName) } ?: ""
         Marker.MONOLINGUAL_DEFINITION -> buildCategoryGlossary(
             exportOptions = exportOptions,
             category = DictionaryCategory.MONOLINGUAL,
@@ -1510,7 +1563,7 @@ object AnkiCardCreator {
 
     private data class FuriganaGroup(val isKanji: Boolean, val text: String, val normalized: String?)
 
-    private fun distributeFurigana(expression: String, reading: String): List<Pair<String, String>> {
+    internal fun distributeFurigana(expression: String, reading: String): List<Pair<String, String>> {
         if (reading == expression) return listOf(expression to "")
         val groups = mutableListOf<FuriganaGroup>()
         for (char in expression) {

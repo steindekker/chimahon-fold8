@@ -183,6 +183,7 @@ data class AnkiProfile(
                 val model = json.optString("ankiModel", "")
                 when {
                     model.isBlank() && LapisPreset.isBlankFieldMap(fieldMap) -> LapisPreset.defaultFieldMapJson
+                    HoshiPreset.isHoshiModel(model) && LapisPreset.isBlankFieldMap(fieldMap) -> HoshiPreset.defaultFieldMapJson
                     LapisPreset.isBundledModelName(model) && LapisPreset.isBlankFieldMap(fieldMap) -> LapisPreset.defaultFieldMapJson
                     else -> fieldMap
                 }
@@ -276,10 +277,15 @@ data class AnkiProfile(
             ankiModel = ankiModel.ifBlank { LapisPreset.MODEL_NAME },
             ankiFieldMap = when {
                 ankiModel.isBlank() && LapisPreset.isBlankFieldMap(ankiFieldMap) -> LapisPreset.defaultFieldMapJson
+                HoshiPreset.isHoshiModel(ankiModel) && LapisPreset.isBlankFieldMap(ankiFieldMap) -> HoshiPreset.defaultFieldMapJson
                 LapisPreset.isBundledModelName(ankiModel) && LapisPreset.isBlankFieldMap(ankiFieldMap) -> LapisPreset.defaultFieldMapJson
                 else -> ankiFieldMap
             },
-            ankiTags = ankiTags,
+            ankiTags = if (HoshiPreset.isHoshiModel(ankiModel)) {
+                HoshiPreset.tagsFor(ankiTags)
+            } else {
+                ankiTags
+            },
             ankiDupCheck = ankiDupCheck,
             ankiDupScope = ankiDupScope,
             ankiDupAction = ankiDupAction,

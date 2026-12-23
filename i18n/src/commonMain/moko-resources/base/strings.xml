@@ -867,6 +867,11 @@
     <string name="pref_anki_app_custom">Custom package</string>
     <string name="pref_anki_app_package">Package name</string>
     <string name="pref_anki_app_unsupported">This Anki app uses its own database permission, which this Chimahon build can\'t request</string>
+    <string name="pref_anki_connect_url">AnkiConnect URL</string>
+    <string name="pref_anki_connect_url_auto">Auto-detect (localhost or host gateway :8765)</string>
+    <string name="pref_anki_connect_url_dialog_subtitle">Leave blank to auto-detect on localhost or the host gateway (port 8765)</string>
+    <string name="pref_anki_connect_unreachable">AnkiConnect is not reachable. Make sure Anki is running with AnkiConnect enabled.</string>
+    <string name="pref_anki_connect_picker_subtitle">Desktop Anki via HTTP JSON-RPC</string>
     <string name="pref_anki_permission_denied">AnkiDroid permission denied</string>
     <string name="pref_anki_select_deck">Select deck</string>
     <string name="pref_anki_select_model">Select note type</string>
@@ -1886,4 +1891,25 @@
     <string name="import_subtitle_font_summary">Add a TTF or OTF subtitle font</string>
     <string name="subtitle_font_imported">Font imported. Select it in the player subtitle settings.</string>
     <string name="subtitle_font_import_failed">Could not import font. Choose a valid TTF or OTF file.</string>
+
+    <!-- Hoshi card data (hoshi-card enrichment pack and sentence model) -->
+    <string name="pref_hoshi_card_data">Hoshi card data</string>
+    <string name="pref_hoshi_card_data_summary">Definitions, pitch graphs, frequency ranks, example sentences and sentence pitch for the Hoshi note type, the same data Hoshi Reader uses. Without it, Hoshi cards take these fields from your dictionaries and use the plain sentence.</string>
+    <string name="pref_hoshi_card_data_download">Download Hoshi card data</string>
+    <string name="pref_hoshi_card_data_update">Update Hoshi card data</string>
+    <string name="pref_hoshi_card_data_unavailable">Not available in this build: it has no setup server configured.</string>
+    <string name="pref_hoshi_card_data_pack_installed">Enrichment pack: %1$s entries, built %2$s</string>
+    <string name="pref_hoshi_card_data_pack_shared">Enrichment pack: shared from Hoshi Reader (%1$s entries, built %2$s)</string>
+    <string name="pref_hoshi_card_data_pack_missing">Enrichment pack: not installed</string>
+    <string name="pref_hoshi_card_data_sentence_installed">Sentence pitch model: installed</string>
+    <string name="pref_hoshi_card_data_sentence_shared">Sentence pitch model: shared from Hoshi Reader</string>
+    <string name="pref_hoshi_card_data_sentence_missing">Sentence pitch model: not installed</string>
+    <string name="pref_hoshi_card_data_shared_title">Shared from Hoshi Reader</string>
+    <string name="pref_hoshi_card_data_reading_catalog">Reading the catalog…</string>
+    <string name="pref_hoshi_card_data_downloading_sentence">Downloading the sentence pitch model… %1$d%%</string>
+    <string name="pref_hoshi_card_data_downloading_pack">Downloading the enrichment pack… %1$d%%</string>
+    <string name="pref_hoshi_card_data_done">Hoshi card data is up to date</string>
+    <string name="pref_hoshi_card_data_error_unreachable">Could not reach the setup server. Check the connection and try again.</string>
+    <string name="pref_hoshi_card_data_error_damaged">A download was damaged. Try again.</string>
+    <string name="pref_hoshi_card_data_error_format">This version cannot read the server\'s data. Update the app.</string>
 </resources>

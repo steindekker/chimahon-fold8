@@ -158,8 +158,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         Injekt.importModule(SYDomainModule())
         // SY <--
 
-        // Restore the Anki app the bridges talk to (AnkiDroid or a compatible fork).
-        AnkiAppSelection.packageName = Injekt.get<DictionaryPreferences>().ankiAppPackage().get()
+        // Restore the Anki backend settings (AnkiDroid, compatible fork, or AnkiConnect).
+        val dictPrefs = Injekt.get<DictionaryPreferences>()
+        AnkiAppSelection.packageName = dictPrefs.ankiAppPackage().get()
+        AnkiAppSelection.ankiConnectUrl = dictPrefs.ankiConnectUrl().get()
 
         setupExhLogging() // EXH logging
         if (!LogcatLogger.isInstalled) {
@@ -246,6 +248,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         scope.launch(Dispatchers.IO) {
             chimahon.DictionaryRepository.ensureDictionaryTypes(dictionariesDir)
         }
+        eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.runOnAppCreate(this, scope)
         // Chimahon <--
     }
 
@@ -321,6 +324,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     override fun onStart(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStart()
         ModelUpdateJob.checkOnAppOpen(this)
+        eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.runOnAppForeground(this, ProcessLifecycleOwner.get().lifecycleScope)
 
         if (!ScreenLookupServiceState.isEntryInProgress) {
             val isFirstStart = !everStarted

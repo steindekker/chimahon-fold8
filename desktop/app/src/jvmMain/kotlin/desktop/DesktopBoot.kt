@@ -51,6 +51,15 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     Injekt.importModule(SYDomainModule())
     Injekt.importModule(AppModule(application))
 
+    // Restore the Anki backend settings (AnkiDroid, compatible fork, or Desktop AnkiConnect).
+    try {
+        val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
+        chimahon.anki.AnkiAppSelection.packageName = dictPrefs.ankiAppPackage().get()
+        chimahon.anki.AnkiAppSelection.ankiConnectUrl = dictPrefs.ankiConnectUrl().get()
+    } catch (t: Throwable) {
+        System.err.println("[desktop] anki backend preference restore failed: $t")
+    }
+
     // NOTE: intentionally NOT calling WorkManager.initialize(...) — the real
     // patched work-runtime needs Room (excluded on desktop). Execution is
     // provided by DesktopWorkManager via Injekt (see Context.workManager
@@ -119,6 +128,15 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
         } catch (t: Throwable) {
             System.err.println("[desktop] extension store bootstrap failed: $t")
         }
+    }
+
+    try {
+        eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.runOnAppCreate(
+            application,
+            CoroutineScope(Dispatchers.IO),
+        )
+    } catch (t: Throwable) {
+        System.err.println("[desktop] hoshi omakase startup hook failed: $t")
     }
 
     return application

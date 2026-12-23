@@ -74,13 +74,26 @@ kotlin {
                     "eu/kanade/tachiyomi/ui/webview/WebViewScreen.kt",
                     "mihon/app/shizuku/ShellInterface.kt",
                 )
+                val hoshiCardDir = mihon.resolve("../hoshi-card")
+                    .takeIf { it.resolve("build.gradle.kts").exists() }
+                    ?: mihon.resolve("third_party/hoshi-card")
                 srcDir(mihon.resolve("app/src/main/java")).exclude(*appExcludes)
                 srcDir(mihon.resolve("presentation-core/src/main/java"))
                 srcDir(mihon.resolve("presentation-widget/src/main/java"))
                 srcDir(mihon.resolve("flagkit/src/main/java"))
                 srcDir(mihon.resolve("chimahon/src/main/java"))
+                if (hoshiCardDir.resolve("src/main/java").isDirectory) {
+                    srcDir(hoshiCardDir.resolve("src/main/java"))
+                }
                 srcDir("src/jvmMain/kotlin")
                 srcDir(layout.buildDirectory.dir("generated/desktop-stubs").get().asFile)
+            }
+            val hoshiCardResources = (
+                mihonDir().resolve("../hoshi-card").takeIf { it.resolve("build.gradle.kts").exists() }
+                    ?: mihonDir().resolve("third_party/hoshi-card")
+            ).resolve("src/main/resources")
+            if (hoshiCardResources.isDirectory) {
+                resources.srcDir(hoshiCardResources)
             }
             dependencies {
                 implementation(project(":desktop:bridges:core"))
@@ -137,6 +150,7 @@ kotlin {
                 implementation(kotlinx.serialization.json)
                 implementation(kotlinx.serialization.protobuf)
                 implementation(kotlinx.serialization.xml)
+                implementation("com.worksap.nlp:sudachi:0.7.5")
                 implementation(libs.markdown.core)
                 val mc = libs.markdown.coil.get()
                 implementation("${mc.group}:${mc.name}:${mc.version}") {
@@ -540,6 +554,12 @@ fun JavaExec.configureDesktopExec(screenArg: String? = null) {
     jvmArgs(awtOpensArgs)
     if (desktopOsName.contains("win")) {
         environment("PATH", "${desktopNativePath()}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    } else if (
+        desktopOsName.contains("linux") &&
+        !System.getenv("WAYLAND_DISPLAY").isNullOrBlank() &&
+        System.getenv("_JAVA_AWT_WM_NONREPARENTING").isNullOrBlank()
+    ) {
+        environment("_JAVA_AWT_WM_NONREPARENTING", "1")
     }
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     classpath = files(
@@ -596,6 +616,23 @@ tasks.withType<JavaCompile>().configureEach {
     targetCompatibility = "17"
 }
 
+// Setup server for Hoshi card data & Omakase (same resolution as chimahon/build.gradle.kts).
+fun hoshiDesktopLocalConfig(name: String): String? = providers.fileContents(
+    objects.fileProperty().apply {
+        set(File(System.getProperty("user.home"), ".config/hoshi-reader/$name"))
+    },
+).asText.orNull?.trim()?.takeIf { it.isNotBlank() }
+val desktopHoshiSetupUrl = providers.environmentVariable("HOSHI_SETUP_URL").orNull?.trim()?.takeIf { it.isNotBlank() }
+    ?: hoshiDesktopLocalConfig("setup-url").orEmpty()
+require(desktopHoshiSetupUrl.isEmpty() || desktopHoshiSetupUrl.startsWith("https://")) {
+    "HOSHI_SETUP_URL must be https."
+}
+val desktopHoshiSetupToken = providers.environmentVariable("HOSHI_SETUP_TOKEN").orNull?.trim()?.takeIf { it.isNotBlank() }
+    ?: hoshiDesktopLocalConfig("setup-token").orEmpty()
+require(desktopHoshiSetupToken.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+    "HOSHI_SETUP_TOKEN may only contain letters, digits, '-' and '_'."
+}
+
 // Generated R/BuildConfig/ViewBinding stub sources from mihon resources.
 val generateDesktopStubs by tasks.registering(chimahon.build.GenDesktopStubsTask::class) {
     group = "build"
@@ -606,6 +643,8 @@ val generateDesktopStubs by tasks.registering(chimahon.build.GenDesktopStubsTask
         include("**/src/main/res/**")
         exclude("desktop/**", "ref/**", "tools/**", "**/build/**", "**/.gradle/**", "**/.git/**")
     })
+    hoshiSetupUrl.set(desktopHoshiSetupUrl)
+    hoshiSetupToken.set(desktopHoshiSetupToken)
     outputDir.set(layout.buildDirectory.dir("generated/desktop-stubs"))
 }
 tasks.named("compileKotlinJvm") {
@@ -932,6 +971,7 @@ val generateLaunchScripts by tasks.registering {
     val shContent = listOf(
         "#!/bin/sh",
         "DIR=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"",
+        "if [ -n \"\${WAYLAND_DISPLAY:-}\" ] && [ -z \"\${_JAVA_AWT_WM_NONREPARENTING:-}\" ]; then export _JAVA_AWT_WM_NONREPARENTING=1; fi",
         "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
         "exec \"\$JAVA\" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
         "",
@@ -1024,6 +1064,17 @@ tasks.register<Sync>("prepareRelease") {
         into("res/assets")
         include("dictionary/**")
     }
+    // Hoshi note type templates (front.html, back.html, style.css) live in hoshi-card.
+    val hoshiCardAssets = (
+        mihonDir().resolve("../hoshi-card").takeIf { it.resolve("build.gradle.kts").exists() }
+            ?: mihonDir().resolve("third_party/hoshi-card")
+    ).resolve("src/main/assets")
+    if (hoshiCardAssets.isDirectory) {
+        from(hoshiCardAssets) {
+            into("res/assets")
+            include("hoshi-card/**")
+        }
+    }
     val mihonRoot = mihonDir()
     val resDirs = listOf(
         "app/src/main/res",
@@ -1039,9 +1090,6 @@ tasks.register<Sync>("prepareRelease") {
     }
     from(jlinkRuntimeDir) {
         into("jre")
-        filePermissions {
-            user { write = true }
-        }
     }
 }
 

@@ -68,6 +68,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -82,13 +83,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import chimahon.HoshiDicts
 import chimahon.anki.AnkiAppSelection
+import chimahon.anki.AnkiBridgeFactory
 import chimahon.anki.AnkiCardCreator
-import chimahon.anki.AnkiDroidBridge
+import chimahon.anki.AnkiConnectBridge
 import chimahon.anki.AnkiFieldOverwriteMode
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.anki.AnkiScreenshotMode
 import chimahon.anki.DictionaryCategory
+import chimahon.anki.HoshiPreset
 import chimahon.anki.KNOWN_ANKI_APPS
 import chimahon.anki.LapisPreset
 import chimahon.anki.Marker
@@ -424,6 +427,7 @@ private val markerSections = listOf(
             Marker.GLOSSARY_FIRST,
             Marker.GLOSSARY_FIRST_NO_DICT,
             Marker.GLOSSARY_FIRST_BRIEF,
+            Marker.GLOSSARY_FIRST_DICTIONARY,
             Marker.MONOLINGUAL_DEFINITION,
             Marker.BILINGUAL_DEFINITION,
             Marker.SELECTED_GLOSSARY,
@@ -459,6 +463,7 @@ private val markerSections = listOf(
         ),
     ),
     MarkerSection("Frequency", listOf(Marker.FREQUENCIES, Marker.FREQUENCY_LOWEST, Marker.FREQUENCY_HARMONIC_RANK, Marker.FREQUENCY_AVERAGE_RANK)),
+    MarkerSection("Hoshi card", HoshiPreset.markers),
     MarkerSection("Media", listOf(Marker.WORD_AUDIO, Marker.AUDIO, Marker.SCREENSHOT, Marker.COVER, Marker.SENTENCE_AUDIO)),
     MarkerSection(
         "Context",
@@ -495,6 +500,7 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.GLOSSARY_FIRST -> "${prefix}Glossary First"
         Marker.GLOSSARY_FIRST_NO_DICT -> "${prefix}Glossary First No Dict"
         Marker.GLOSSARY_FIRST_BRIEF -> "${prefix}Glossary First Brief"
+        Marker.GLOSSARY_FIRST_DICTIONARY -> "${prefix}Glossary First Dictionary"
         Marker.MONOLINGUAL_DEFINITION -> "${prefix}Monolingual Definition"
         Marker.BILINGUAL_DEFINITION -> "${prefix}Bilingual Definition"
         Marker.SENTENCE -> "${prefix}Sentence"
@@ -530,7 +536,7 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.SELECTED_GLOSSARY -> "${prefix}Selected Glossary"
         Marker.SELECTED_GLOSSARY_NO_FALLBACK -> "${prefix}Selected Glossary No Fallback"
         Marker.SELECTED_GLOSSARY_FIRST_FALLBACK -> "${prefix}Selected Glossary First Fallback"
-        else -> marker
+        else -> HoshiPreset.markerLabels[marker] ?: marker
     }
 }
 
@@ -649,6 +655,8 @@ object SettingsDictionaryScreen : SearchableSettings {
                             val ok = db.updateUri(uri) && db.testConnection()
 
                             if (ok) {
+                                dictionaryPreferences.wordAudioLocalVersion().set("")
+                                dictionaryPreferences.wordAudioLocalSha256().set("")
                                 if (db.fallbackUsed) {
                                     dictionaryPreferences.wordAudioLocalPath().set(
                                         File(context.getExternalFilesDir(null), "word_audio.db").absolutePath,
@@ -664,6 +672,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                         context.toast("Local database loaded")
                                     }
                                 }
+                                runCatching { Injekt.get<chimahon.audio.WordAudioService>().reloadLocalDatabase() }
                             } else {
                                 context.contentResolver.releasePersistableUriPermission(uri, flags)
                                 withContext(Dispatchers.Main) {
@@ -2501,10 +2510,16 @@ object SettingsDictionaryScreen : SearchableSettings {
         val scope = rememberCoroutineScope()
         val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
         val ankiAppPackage by dictionaryPreferences.ankiAppPackage().collectAsState()
-        val bridge = remember(ankiAppPackage) { AnkiDroidBridge(context, ankiAppPackage) }
+        val ankiConnectUrl by dictionaryPreferences.ankiConnectUrl().collectAsState()
+        val bridge = remember(ankiAppPackage, ankiConnectUrl) {
+            AnkiBridgeFactory.create(context, ankiAppPackage, ankiConnectUrl)
+        }
+        val isAnkiConnectActive = bridge is AnkiConnectBridge
+        val isAnkiConnectExplicit = AnkiAppSelection.isAnkiConnectSelected(ankiAppPackage)
 
-        LaunchedEffect(ankiAppPackage) {
+        LaunchedEffect(ankiAppPackage, ankiConnectUrl) {
             AnkiAppSelection.packageName = ankiAppPackage
+            AnkiAppSelection.ankiConnectUrl = ankiConnectUrl
         }
 
         LaunchedEffect(Unit) {
@@ -2604,16 +2619,16 @@ object SettingsDictionaryScreen : SearchableSettings {
             }
         }
 
-        // Check AnkiDroid status whenever screen is visible and enabled
-        LaunchedEffect(enabled, selectedDeck, selectedModel, ankiAppPackage) {
+        // Check Anki backend status whenever screen is visible and enabled
+        LaunchedEffect(enabled, selectedDeck, selectedModel, ankiAppPackage, ankiConnectUrl) {
             if (!enabled) {
                 Log.d("AnkiSettings", "Anki disabled, skipping")
                 return@LaunchedEffect
             }
 
-            // Check installation for the selected Anki app
-            ankiInstalled = bridge.isAnkiDroidInstalled()
-            Log.d("AnkiSettings", "Anki app $ankiAppPackage installed: $ankiInstalled")
+            // Check availability for the selected Anki backend (AnkiDroid or AnkiConnect)
+            ankiInstalled = bridge.isAvailable()
+            Log.d("AnkiSettings", "Anki backend $ankiAppPackage available: $ankiInstalled")
 
             // Check permission
             val hasPerm = bridge.hasPermission()
@@ -2630,6 +2645,14 @@ object SettingsDictionaryScreen : SearchableSettings {
                     }
                     // Always ensure Lapis exists in AnkiDroid so it's in the dropdown
                     bridge.ensureLapisModelName()
+                    // Only ensure the Hoshi note type when Omakase is enabled or Hoshi is explicitly selected
+                    if (eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.isEnabled() || HoshiPreset.isHoshiModel(selectedModel)) {
+                        try {
+                            bridge.ensureHoshiModelName()
+                        } catch (e: Exception) {
+                            Log.w("AnkiSettings", "Failed to ensure the Hoshi note type", e)
+                        }
+                    }
                     val ensuredModel = if (selectedModel.isBlank()) {
                         LapisPreset.MODEL_NAME
                     } else {
@@ -2650,6 +2673,9 @@ object SettingsDictionaryScreen : SearchableSettings {
                     if (LapisPreset.isBundledModelName(updated.ankiModel) && LapisPreset.isBlankFieldMap(updated.ankiFieldMap)) {
                         updated = updated.copy(ankiFieldMap = LapisPreset.defaultFieldMapJson)
                     }
+                    if (HoshiPreset.isHoshiModel(updated.ankiModel) && LapisPreset.isBlankFieldMap(updated.ankiFieldMap)) {
+                        updated = updated.copy(ankiFieldMap = HoshiPreset.defaultFieldMapJson)
+                    }
                     if (updated != current) {
                         profileStore.updateProfile(updated)
                     }
@@ -2666,13 +2692,15 @@ object SettingsDictionaryScreen : SearchableSettings {
         }
 
         // Reload model fields when model changes or on screen refresh
-        LaunchedEffect(selectedModel, ankiInstalled) {
+        LaunchedEffect(selectedModel, ankiInstalled, ankiAppPackage, ankiConnectUrl) {
             if (selectedModel.isNotBlank() && ankiInstalled == true && bridge.hasPermission()) {
                 modelFields = bridge.modelFieldNames(selectedModel)
 
                 // Only auto-map if field map is empty (first-time setup or model switch).
                 if (fieldMapJson.isBlank() || fieldMapJson == "{}") {
-                    val detectedMap = if (LapisPreset.isLapisLikeModel(selectedModel, modelFields)) {
+                    val detectedMap = if (HoshiPreset.isHoshiModel(selectedModel)) {
+                        HoshiPreset.defaultFieldMapFor(modelFields)
+                    } else if (LapisPreset.isLapisLikeModel(selectedModel, modelFields)) {
                         LapisPreset.defaultFieldMapFor(modelFields)
                     } else {
                         modelFields.mapIndexedNotNull { index, fieldName ->
@@ -2728,9 +2756,14 @@ object SettingsDictionaryScreen : SearchableSettings {
                     content = {
                         var showAppDialog by remember { mutableStateOf(false) }
                         val currentApp = AnkiAppSelection.app(ankiAppPackage)
+                        val appSubtitle = when {
+                            isAnkiConnectExplicit -> "${currentApp.label} (${ankiConnectUrl.ifBlank { "Auto-detect" }})"
+                            isAnkiConnectActive -> "${currentApp.label} (fallback: AnkiConnect)"
+                            else -> "${currentApp.label} (${currentApp.packageName})"
+                        }
                         TextPreferenceWidget(
                             title = stringResource(MR.strings.pref_anki_app),
-                            subtitle = "${currentApp.label} (${currentApp.packageName})",
+                            subtitle = appSubtitle,
                             onPreferenceClick = { showAppDialog = true },
                         )
                         if (showAppDialog) {
@@ -2740,6 +2773,11 @@ object SettingsDictionaryScreen : SearchableSettings {
                                 onConfirm = { picked ->
                                     showAppDialog = false
                                     when {
+                                        AnkiAppSelection.isAnkiConnectSelected(picked) -> {
+                                            dictionaryPreferences.ankiAppPackage().set(picked)
+                                            AnkiAppSelection.packageName = picked
+                                            AnkiConnectBridge.clearEndpointCache()
+                                        }
                                         !AnkiAppSelection.isInstalled(context, picked) ->
                                             context.toast(MR.strings.pref_anki_no_ankidroid)
                                         !AnkiAppSelection.canRequestPermission(context, picked) ->
@@ -2755,6 +2793,41 @@ object SettingsDictionaryScreen : SearchableSettings {
                     },
                 ),
             )
+            if (isAnkiConnectActive) {
+                add(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(MR.strings.pref_anki_connect_url),
+                        content = {
+                            val resolved = remember(ankiConnectUrl, ankiInstalled) {
+                                AnkiConnectBridge.cachedResolvedEndpoint(ankiConnectUrl)
+                            }
+                            val urlSubtitle = ankiConnectUrl.ifBlank {
+                                if (resolved != null) {
+                                    "Auto-detect ($resolved)"
+                                } else {
+                                    stringResource(MR.strings.pref_anki_connect_url_auto)
+                                }
+                            }
+                            EditTextPreferenceWidget(
+                                title = stringResource(MR.strings.pref_anki_connect_url),
+                                subtitle = urlSubtitle,
+                                dialogSubtitle = stringResource(MR.strings.pref_anki_connect_url_dialog_subtitle),
+                                icon = null,
+                                value = ankiConnectUrl,
+                                canBeBlank = true,
+                                formatSubtitle = false,
+                                onConfirm = { newUrl ->
+                                    val trimmed = newUrl.trim()
+                                    dictionaryPreferences.ankiConnectUrl().set(trimmed)
+                                    AnkiAppSelection.ankiConnectUrl = trimmed
+                                    AnkiConnectBridge.clearEndpointCache()
+                                    true
+                                },
+                            )
+                        },
+                    ),
+                )
+            }
             add(
                 Preference.PreferenceItem.CustomPreference(
                     title = stringResource(MR.strings.pref_anki_enable),
@@ -2768,12 +2841,18 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     return@SwitchPreferenceWidget
                                 }
                                 scope.launch {
-                                    val installed = bridge.isAnkiDroidInstalled()
-                                    if (!installed) {
-                                        context.toast(MR.strings.pref_anki_no_ankidroid)
+                                    val available = bridge.isAvailable()
+                                    if (!available) {
+                                        context.toast(
+                                            if (isAnkiConnectExplicit) {
+                                                MR.strings.pref_anki_connect_unreachable
+                                            } else {
+                                                MR.strings.pref_anki_no_ankidroid
+                                            },
+                                        )
                                         return@launch
                                     }
-                                    if (!bridge.hasPermission()) {
+                                    if (bridge.requiresPermissionRequest() && !bridge.hasPermission()) {
                                         if (activity != null) {
                                             pendingPermissionCheck = true
                                             bridge.requestPermission(activity)
@@ -2793,7 +2872,13 @@ object SettingsDictionaryScreen : SearchableSettings {
             } else if (ankiInstalled == false) {
                 add(
                     Preference.PreferenceItem.InfoPreference(
-                        title = stringResource(MR.strings.pref_anki_no_ankidroid),
+                        title = stringResource(
+                            if (isAnkiConnectActive) {
+                                MR.strings.pref_anki_connect_unreachable
+                            } else {
+                                MR.strings.pref_anki_no_ankidroid
+                            },
+                        ),
                     ),
                 )
             } else if (isLoading) {
@@ -2833,6 +2918,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                         copy(
                                             ankiModel = newModel,
                                             ankiFieldMap = "{}",
+                                            ankiTags = if (HoshiPreset.isHoshiModel(newModel)) HoshiPreset.tagsFor(ankiTags) else ankiTags,
                                             ankiFieldOverwriteModes = emptyMap(),
                                         )
                                     }
@@ -3371,7 +3457,23 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localEnabled by prefs.wordAudioLocalEnabled().collectAsState()
         val localPath by prefs.wordAudioLocalPath().collectAsState()
         val localUri by prefs.wordAudioLocalUri().collectAsState()
+        val localVersion by prefs.wordAudioLocalVersion().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
+        val wordAudioService = remember { Injekt.get<chimahon.audio.WordAudioService>() }
+        val audioUpdater = remember { Injekt.get<chimahon.hoshi.HoshiLocalAudioUpdater>() }
+        val audioUpdateState by audioUpdater.state.collectAsState()
+        var sharedRefreshTrigger by remember { mutableStateOf(0) }
+        val sharedAudioInfo by produceState<Pair<chimahon.hoshi.SharedAssetStatus?, String?>>(
+            initialValue = null to null,
+            key1 = sharedRefreshTrigger,
+        ) {
+            value = withContext(Dispatchers.IO) {
+                wordAudioService.sharedHoshiAudioStatus() to wordAudioService.sharedHoshiPackageName()
+            }
+        }
+        val sharedAudioAvailable = sharedAudioInfo.first != null
+        val sharedHoshiPackage = sharedAudioInfo.second
+        val effectiveLocalEnabled = if (prefs.wordAudioLocalEnabled().isSet()) localEnabled else sharedAudioAvailable
 
         val sources = remember(rawSources) {
             try {
@@ -3406,24 +3508,157 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Local Audio (android.db)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                Switch(checked = localEnabled, onCheckedChange = { prefs.wordAudioLocalEnabled().set(it) })
+                                Switch(checked = effectiveLocalEnabled, onCheckedChange = { prefs.wordAudioLocalEnabled().set(it) })
                             }
-                            if (localEnabled) {
+                            if (effectiveLocalEnabled) {
+                                val usingSharedAudio = localUri.isBlank() && localPath.isBlank() && sharedAudioAvailable
+                                val isUpdatingAudio = audioUpdateState.isBusy
+                                val versionSuffix = localVersion.takeIf { it.isNotBlank() && it.length <= 24 }
+                                    ?.let { " ($it)" }
+                                    .orEmpty()
                                 val displayStr = if (localUri.isNotBlank()) {
                                     "URI: ${localUri.take(60)}${if (localUri.length > 60) "..." else ""}"
                                 } else if (localPath.isNotBlank()) {
-                                    "Path: $localPath"
+                                    "Path: $localPath$versionSuffix"
+                                } else if (usingSharedAudio) {
+                                    val sharedSize = sharedAudioInfo.first?.sizeBytes?.takeIf { it > 0L }
+                                        ?.let { android.text.format.Formatter.formatFileSize(context, it) }
+                                    if (sharedSize != null) {
+                                        "Shared from Hoshi Reader ($sharedSize, no copy)"
+                                    } else {
+                                        "Shared from Hoshi Reader (no copy)"
+                                    }
                                 } else {
                                     "No database selected"
                                 }
                                 Text(
                                     text = displayStr,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (localUri.isNotBlank() || localPath.isNotBlank())
+                                    color = if (localUri.isNotBlank() || localPath.isNotBlank() || usingSharedAudio)
                                         MaterialTheme.colorScheme.onSurface
                                     else
                                         MaterialTheme.colorScheme.error,
                                 )
+
+                                if (usingSharedAudio) {
+                                    Text(
+                                        text = "Updates are managed in Hoshi Reader so the offline database isn't duplicated.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    ) {
+                                        if (sharedHoshiPackage != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val launchIntent = context.packageManager
+                                                        .getLaunchIntentForPackage(sharedHoshiPackage)
+                                                    if (launchIntent != null) {
+                                                        context.startActivity(launchIntent)
+                                                    } else {
+                                                        context.toast("Could not open Hoshi Reader")
+                                                    }
+                                                },
+                                            ) {
+                                                Text("Open Hoshi Reader")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    wordAudioService.reloadLocalDatabase()
+                                                }
+                                                sharedRefreshTrigger++
+                                            },
+                                        ) {
+                                            Text("Refresh")
+                                        }
+                                    }
+                                } else if (audioUpdater.isAvailable) {
+                                    val updateMessage = when (val st = audioUpdateState) {
+                                        chimahon.hoshi.HoshiAudioUpdateState.Idle -> null
+                                        chimahon.hoshi.HoshiAudioUpdateState.Checking -> "Checking for audio database update…"
+                                        chimahon.hoshi.HoshiAudioUpdateState.SharedFromHoshiReader ->
+                                            "Using shared audio database from Hoshi Reader."
+                                        chimahon.hoshi.HoshiAudioUpdateState.NotInCatalog ->
+                                            "No offline audio database listed in catalog."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.UpToDate ->
+                                            "Audio database is up to date."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.UpdateAvailable -> {
+                                            val sizeText = android.text.format.Formatter.formatFileSize(context, st.asset.size)
+                                            when {
+                                                st.isFirstInstall -> "Available from catalog ($sizeText)"
+                                                st.installedVersionUnknown ->
+                                                    "Update available ($sizeText). Current version is unknown."
+                                                else -> "Update available ($sizeText)"
+                                            }
+                                        }
+                                        is chimahon.hoshi.HoshiAudioUpdateState.Downloading -> if (st.installing) {
+                                            "Installing audio database…"
+                                        } else {
+                                            "Downloading audio database… ${st.percent}%"
+                                        }
+                                        chimahon.hoshi.HoshiAudioUpdateState.Updated -> "Audio database updated."
+                                        is chimahon.hoshi.HoshiAudioUpdateState.Failed -> st.message
+                                    }
+                                    if (updateMessage != null) {
+                                        Text(
+                                            text = updateMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (audioUpdateState is chimahon.hoshi.HoshiAudioUpdateState.Failed)
+                                                MaterialTheme.colorScheme.error
+                                            else
+                                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                    val downloading = audioUpdateState as? chimahon.hoshi.HoshiAudioUpdateState.Downloading
+                                    if (downloading != null) {
+                                        if (downloading.installing) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            )
+                                        } else {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { (downloading.percent / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    ) {
+                                        when (val st = audioUpdateState) {
+                                            is chimahon.hoshi.HoshiAudioUpdateState.UpdateAvailable -> {
+                                                OutlinedButton(
+                                                    onClick = { audioUpdater.startInstallOrUpdate(st.asset) },
+                                                    enabled = !isImportingDb && !isUpdatingAudio,
+                                                ) {
+                                                    Text(if (st.isFirstInstall) "Download" else "Update")
+                                                }
+                                            }
+                                            else -> {
+                                                OutlinedButton(
+                                                    onClick = { audioUpdater.startCheckForUpdate() },
+                                                    enabled = !isImportingDb && !isUpdatingAudio,
+                                                ) {
+                                                    Text(
+                                                        if (localUri.isBlank() && localPath.isBlank()) {
+                                                            "Check catalog"
+                                                        } else {
+                                                            "Check for update"
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.padding(top = 8.dp)
@@ -3437,7 +3672,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                 Log.e(TAG, "pickDb launch error", e)
                                             }
                                         },
-                                        enabled = !isImportingDb
+                                        enabled = !isImportingDb && !isUpdatingAudio
                                     ) {
                                         if (isImportingDb) {
                                             androidx.compose.material3.CircularProgressIndicator(
@@ -3470,8 +3705,12 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                     } catch (_: Exception) { }
                                                     prefs.wordAudioLocalPath().set("")
                                                 }
+                                                prefs.wordAudioLocalVersion().set("")
+                                                prefs.wordAudioLocalSha256().set("")
+                                                wordAudioService.reloadLocalDatabase()
+                                                sharedRefreshTrigger++
                                             },
-                                            enabled = !isImportingDb
+                                            enabled = !isImportingDb && !isUpdatingAudio
                                         ) {
                                             Text("Delete Database")
                                         }
@@ -3848,7 +4087,11 @@ private fun AnkiAppPickerDialog(
                         Column {
                             Text(app.label)
                             Text(
-                                text = app.packageName,
+                                text = if (AnkiAppSelection.isAnkiConnectSelected(app.packageName)) {
+                                    stringResource(MR.strings.pref_anki_connect_picker_subtitle)
+                                } else {
+                                    app.packageName
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -32,6 +32,10 @@ public class ConnectivityManager {
         return network != null ? ACTIVE_CAPS : null;
     }
 
+    public LinkProperties getLinkProperties(Network network) {
+        return null;
+    }
+
     public boolean isActiveNetworkMetered() {
         return false;
     }

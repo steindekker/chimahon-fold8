@@ -14,11 +14,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,14 +59,16 @@ import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanSlot
 import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
 import chimahon.LookupResult
+import chimahon.anki.AnkiBridgeFactory
 import chimahon.anki.AnkiCardCreator
-import chimahon.anki.AnkiDroidBridge
 import chimahon.anki.AnkiResult
 import chimahon.dictionary.DictionaryType
 import chimahon.dictionary.scanDictionaryFolders
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.components.SearchHistoryRow
+import eu.kanade.presentation.more.settings.screen.HoshiOmakaseScreen
 import eu.kanade.presentation.util.Tab
+import eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.TabInfo
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -541,7 +548,7 @@ data object DictionaryTab : Tab {
                                             existingCardIds = frame.existingCardIds + (expression to noteId),
                                         )
                                     }
-                                    AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                                    AnkiBridgeFactory.create(context).guiBrowseNotes(noteIds)
                                     return@launch
                                 }
 
@@ -584,7 +591,7 @@ data object DictionaryTab : Tab {
                                 when (ankiResult) {
                                     is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
                                     is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
-                                    is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                    is AnkiResult.OpenCard -> AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                                     is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                                     is AnkiResult.Error -> context.toast(
                                         context.stringResource(MR.strings.anki_card_error, ankiResult.message),
@@ -811,6 +818,73 @@ data object DictionaryTab : Tab {
                             }
                         }
                     },
+                )
+            }
+
+            val omakaseEnabled by HoshiOmakaseSetup.enabled.collectAsState()
+            val omakaseBannerDismissed by HoshiOmakaseSetup.bannerDismissed.collectAsState()
+            val omakaseRunning by HoshiOmakaseSetup.running.collectAsState()
+            val omakaseStatus by HoshiOmakaseSetup.statusMessage.collectAsState()
+            val omakaseAudioStatus by HoshiOmakaseSetup.audioStatusMessage.collectAsState()
+            val hasImportedDictionaries by produceState(initialValue = true, omakaseRunning) {
+                value = withContext(Dispatchers.IO) {
+                    val dir = File(context.getExternalFilesDir(null), "dictionaries")
+                    dir.exists() && scanDictionaryFolders(dir).isNotEmpty()
+                }
+            }
+            LaunchedEffect(Unit) {
+                HoshiOmakaseSetup.isEnabled()
+            }
+            if (!hasImportedDictionaries && !omakaseEnabled && !omakaseBannerDismissed) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Hoshi Omakase Setup",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "No dictionaries imported yet. Preview the one-tap setup for starter Japanese dictionaries, pitch accent, offline audio, and the Hoshi Anki card.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = { HoshiOmakaseSetup.dismissBanner() }) {
+                                Text("Dismiss")
+                            }
+                            Button(onClick = { navigator.push(HoshiOmakaseScreen) }) {
+                                Text("Open setup")
+                            }
+                        }
+                    }
+                }
+            } else if (omakaseRunning && omakaseStatus != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = omakaseStatus.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            } else if (omakaseAudioStatus != null) {
+                Text(
+                    text = omakaseAudioStatus.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 

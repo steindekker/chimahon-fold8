@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
+import hoshi.card.notetype.HoshiNoteType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -20,9 +21,16 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 interface AnkiCardBridge {
+    suspend fun isAvailable(): Boolean = hasPermission()
     fun hasPermission(): Boolean
+    fun requiresPermissionRequest(): Boolean = false
+    fun requestPermission(activity: android.app.Activity) {}
+    suspend fun deckNames(): List<String> = emptyList()
+    suspend fun modelNames(): List<String> = emptyList()
+    suspend fun modelFieldNames(modelName: String): List<String> = emptyList()
     suspend fun ensureDefaultDeckName(): String
     suspend fun ensureLapisModelName(): String
+    suspend fun ensureHoshiModelName(): String = HoshiPreset.MODEL_NAME
     suspend fun getDeckId(deckName: String): Long
     suspend fun findNotes(expression: String, modelName: String? = null, deckId: Long? = null): List<Long>
     suspend fun getNoteFields(noteId: Long): Map<String, String> = emptyMap()
@@ -31,6 +39,11 @@ interface AnkiCardBridge {
     suspend fun storeMedia(filename: String, data: ByteArray): String
     suspend fun storeDeduplicatedMedia(filename: String, data: ByteArray): String = storeMedia(filename, data)
     suspend fun storeMedia(source: AnkiSentenceAudioSource): String
+    fun guiBrowse(query: String) {}
+    fun guiBrowseNotes(noteIds: List<Long>) {
+        val ids = noteIds.filter { it > 0 }.distinct()
+        if (ids.isNotEmpty()) guiBrowse(ids.joinToString(" or ") { "nid:$it" })
+    }
     fun triggerSync()
 }
 
@@ -90,6 +103,8 @@ class AnkiDroidBridge(
     // Public API
     // ==========================================================================
 
+    override suspend fun isAvailable(): Boolean = isAnkiDroidInstalled()
+
     suspend fun isAnkiDroidInstalled(): Boolean = withContext(Dispatchers.IO) {
         AnkiAppSelection.isInstalled(context, packageName)
     }
@@ -98,11 +113,13 @@ class AnkiDroidBridge(
         return context.checkSelfPermission(readWritePermission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun requestPermission(activity: android.app.Activity) {
+    override fun requiresPermissionRequest(): Boolean = true
+
+    override fun requestPermission(activity: android.app.Activity) {
         activity.requestPermissions(arrayOf(readWritePermission), PERMISSION_REQUEST_CODE)
     }
 
-    suspend fun deckNames(): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun deckNames(): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val names = mutableListOf<String>()
         try {
@@ -125,7 +142,7 @@ class AnkiDroidBridge(
         names
     }
 
-    suspend fun modelNames(): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun modelNames(): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val names = mutableListOf<String>()
         try {
@@ -148,7 +165,7 @@ class AnkiDroidBridge(
         names
     }
 
-    suspend fun modelFieldNames(modelName: String): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun modelFieldNames(modelName: String): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val result = mutableListOf<String>()
         try {
@@ -196,6 +213,16 @@ class AnkiDroidBridge(
             createLapisModel(LapisPreset.MODEL_NAME)
             LapisPreset.MODEL_NAME
         }
+    }
+
+    /** Creates the Hoshi note type (hoshi-card's design) when the collection has none. */
+    override suspend fun ensureHoshiModelName(): String = withContext(Dispatchers.IO) {
+        if (!hasPermission()) return@withContext ""
+        if (readModelInfos().none { it.name == HoshiPreset.MODEL_NAME }) {
+            val spec = HoshiNoteType.spec(context)
+            createModel(spec.name, spec.fields, spec.cardName, spec.front, spec.back, spec.css, HoshiPreset.DEFAULT_DECK_NAME)
+        }
+        HoshiPreset.MODEL_NAME
     }
 
     override suspend fun getDeckId(deckName: String): Long = withContext(Dispatchers.IO) {
@@ -330,7 +357,7 @@ class AnkiDroidBridge(
             }
         }
 
-    fun guiBrowse(query: String) {
+    override fun guiBrowse(query: String) {
         try {
             val uri = Uri.parse("anki://x-callback-url/browser?search=${Uri.encode(query)}")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -351,7 +378,7 @@ class AnkiDroidBridge(
         guiBrowse("nid:$noteId")
     }
 
-    fun guiBrowseNotes(noteIds: List<Long>) {
+    override fun guiBrowseNotes(noteIds: List<Long>) {
         val ids = noteIds.filter { it > 0 }.distinct()
         if (ids.isNotEmpty()) guiBrowse(ids.joinToString(" or ") { "nid:$it" })
     }
@@ -565,15 +592,30 @@ class AnkiDroidBridge(
         return models
     }
 
-    private fun createLapisModel(modelName: String): Long {
-        val css = readLapisAsset("styling.css")
-        val front = readLapisAsset("front.html")
-        val back = readLapisAsset("back.html")
-        val deckId = findDeckIdOrNull(LapisPreset.DEFAULT_DECK_NAME)
+    private fun createLapisModel(modelName: String): Long = createModel(
+        modelName = modelName,
+        fields = LapisPreset.fields,
+        cardName = "Card 1",
+        front = readLapisAsset("front.html"),
+        back = readLapisAsset("back.html"),
+        css = readLapisAsset("styling.css"),
+        deckName = LapisPreset.DEFAULT_DECK_NAME,
+    )
+
+    private fun createModel(
+        modelName: String,
+        fields: List<String>,
+        cardName: String,
+        front: String,
+        back: String,
+        css: String,
+        deckName: String,
+    ): Long {
+        val deckId = findDeckIdOrNull(deckName)
 
         val modelValues = ContentValues().apply {
             put(MODEL_NAME, modelName)
-            put(MODEL_FIELD_NAMES, LapisPreset.fields.joinToString(FIELD_SEPARATOR))
+            put(MODEL_FIELD_NAMES, fields.joinToString(FIELD_SEPARATOR))
             put(MODEL_NUM_CARDS, 1)
             put(MODEL_CSS, css)
             put(MODEL_SORT_FIELD_INDEX, 0)
@@ -588,7 +630,7 @@ class AnkiDroidBridge(
         val templatesUri = Uri.withAppendedPath(modelUri, "templates")
         val firstTemplateUri = Uri.withAppendedPath(templatesUri, "0")
         val templateValues = ContentValues().apply {
-            put(CARD_TEMPLATE_NAME, "Card 1")
+            put(CARD_TEMPLATE_NAME, cardName)
             put(CARD_TEMPLATE_QUESTION_FORMAT, front)
             put(CARD_TEMPLATE_ANSWER_FORMAT, back)
         }

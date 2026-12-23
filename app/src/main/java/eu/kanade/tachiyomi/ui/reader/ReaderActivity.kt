@@ -2475,7 +2475,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         try {
-            val bridge = chimahon.anki.AnkiDroidBridge(this)
+            val bridge = chimahon.anki.AnkiBridgeFactory.create(this)
             val hash = try {
                 java.security.MessageDigest.getInstance("SHA-1").digest(processedBytes).joinToString("") { "%02x".format(it) }.take(12)
             } catch (e: Exception) {
