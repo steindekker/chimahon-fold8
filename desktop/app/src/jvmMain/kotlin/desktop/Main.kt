@@ -112,6 +112,8 @@ fun main(args: Array<String>) {
     val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
     if (!dictPrefs.popupWidth().isSet()) dictPrefs.popupWidth().set(400)
     if (!dictPrefs.popupHeight().isSet()) dictPrefs.popupHeight().set(420)
+    val readerPrefs = Injekt.get<eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences>()
+    if (!readerPrefs.desktopCursorPanMode().isSet()) readerPrefs.desktopCursorPanMode().set(true)
     if (favoriteMangaId != null) {
         // Same interactor the Add-to-library button calls.
         runBlocking {
