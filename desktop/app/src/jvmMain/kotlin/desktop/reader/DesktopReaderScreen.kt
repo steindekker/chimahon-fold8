@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -510,6 +511,16 @@ fun DesktopReaderScreen(
     var showGoToPageDialog by remember { mutableStateOf(false) }
     var lastPointerMoveMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cursorHidden by remember { mutableStateOf(false) }
+    val atmospherePrefs = remember { context.getSharedPreferences("desktop_reader_atmosphere", 0) }
+    var atmosphereMode by remember {
+        mutableStateOf(
+            DesktopAtmosphereMode.fromKey(atmospherePrefs.getString("mode", DesktopAtmosphereMode.STARRY_SPHERE.key)),
+        )
+    }
+    var viewportW by remember { mutableIntStateOf(1) }
+    var viewportH by remember { mutableIntStateOf(1) }
+    var parallaxX by remember { mutableFloatStateOf(0f) }
+    var parallaxY by remember { mutableFloatStateOf(0f) }
 
     val blankPointerIcon = remember {
         val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
@@ -730,6 +741,13 @@ fun DesktopReaderScreen(
                     }
                     prefs.imageUpscalerModel().set(nextModel)
                     context.toast("Upscaler: ${if (nextModel == chimahon.upscaler.UpscalerModel.OFF) "Off" else "Hoshi Kanji 2x"}")
+                    true
+                }
+                key == Key.V -> {
+                    val nextMode = atmosphereMode.next()
+                    atmosphereMode = nextMode
+                    atmospherePrefs.edit().putString("mode", nextMode.key).apply()
+                    context.toast("Atmosphere: ${nextMode.label} (V)")
                     true
                 }
                 key == Key.MoveHome -> {
@@ -1015,6 +1033,12 @@ fun DesktopReaderScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
+        DesktopReaderAtmosphere(
+            mode = atmosphereMode,
+            parallaxX = parallaxX,
+            parallaxY = parallaxY,
+            modifier = Modifier.fillMaxSize(),
+        )
         if (initError != null) {
             Text(
                 text = initError.orEmpty(),
@@ -1029,7 +1053,11 @@ fun DesktopReaderScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerHoverIcon(if (cursorHidden) blankPointerIcon else PointerIcon.Default)
-                    .onSizeChanged { host.layout(it.width, it.height) }
+                    .onSizeChanged {
+                        viewportW = it.width.coerceAtLeast(1)
+                        viewportH = it.height.coerceAtLeast(1)
+                        host.layout(it.width, it.height)
+                    }
                     .desktopTouchInput(
                         host.viewHost,
                         onEvent = requestFrame,
@@ -1076,6 +1104,8 @@ fun DesktopReaderScreen(
                             }
                         },
                         onHover = { x, y, isShiftPressed, eventTime ->
+                            parallaxX = ((x / viewportW.toFloat()) - 0.5f) * 2f
+                            parallaxY = ((y / viewportH.toFloat()) - 0.5f) * 2f
                             if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(x, y)) {
                                 false
                             } else {
@@ -1576,6 +1606,7 @@ private fun DesktopShortcutsHelpDialog(
                 "S" to "Shift double-page offset",
                 "C" to "Toggle auto crop borders",
                 "U" to "Toggle GPU 2x upscaler",
+                "V" to "Cycle 3D atmosphere background",
             ),
             "OCR & Anki Mining" to listOf(
                 "Shift + Hover" to "Instant dictionary lookup",

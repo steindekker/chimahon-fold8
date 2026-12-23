@@ -881,6 +881,7 @@ class PagerPageHolder(
         crop2: RectF?,
         cropEnabled: Boolean,
         maxSwapDim: Int,
+        transparentGutter: Boolean = true,
     ): Bitmap? {
         val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
         val leftBmp = if (isLTR) bmp1 else bmp2
@@ -911,11 +912,10 @@ class PagerPageHolder(
 
         val baseCenterMargin = calculateCenterMargin(drawnLeftH, drawnRightH)
         val effectiveCenterMargin = if (cropEnabled) {
-            val leftInnerCropped = leftCrop != null && leftCrop.right < 0.995f
-            val rightInnerCropped = rightCrop != null && rightCrop.left > 0.005f
-            if (leftInnerCropped || rightInnerCropped) {
+            val continuousBleed = isContinuousBleedSpread(leftBmp, rightBmp, leftCrop, rightCrop)
+            if (!continuousBleed) {
                 // Proportional 2% height gap (e.g. 24px at 1x, 48px at 2x) so 1x -> 2x upscale
-                // swaps stay pixel-identical while keeping full-bleed spreads seamless (0px).
+                // swaps stay pixel-identical while keeping true 2-page bleed spreads seamless (0px).
                 max(baseCenterMargin, (totalH * 0.020f).toInt().coerceIn(16, 64))
             } else {
                 0
@@ -939,7 +939,9 @@ class PagerPageHolder(
 
         val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(combined)
-        canvas.drawColor(viewer.config.pageCanvasColor)
+        if (!transparentGutter) {
+            canvas.drawColor(viewer.config.pageCanvasColor)
+        }
         val filterPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
         val leftTop = (totalH - drawnLeftH) / 2
         val rightTop = (totalH - drawnRightH) / 2
@@ -953,6 +955,40 @@ class PagerPageHolder(
         canvas.drawBitmap(leftBmp, null, leftDst, if (drawnLeftH != rawLeftH) filterPaint else null)
         canvas.drawBitmap(rightBmp, null, rightDst, if (drawnRightH != rawRightH) filterPaint else null)
         return combined
+    }
+
+    /**
+     * Returns true only when [leftBmp] and [rightBmp] form a true continuous 2-page bleed spread
+     * (neither inner edge had margin trimmed, and matching non-white artwork crosses >= 35% of the seam).
+     */
+    private fun isContinuousBleedSpread(
+        leftBmp: Bitmap,
+        rightBmp: Bitmap,
+        leftCrop: RectF?,
+        rightCrop: RectF?,
+    ): Boolean {
+        if (leftCrop != null && leftCrop.right < 0.995f) return false
+        if (rightCrop != null && rightCrop.left > 0.005f) return false
+        val lw = leftBmp.width
+        val lh = leftBmp.height
+        val rw = rightBmp.width
+        val rh = rightBmp.height
+        if (lw < 4 || lh < 16 || rw < 4 || rh < 16) return false
+
+        val samples = 100
+        var matchingArt = 0
+        for (i in 0 until samples) {
+            val ly = ((i + 0.5f) * lh / samples).toInt().coerceIn(0, lh - 1)
+            val ry = ((i + 0.5f) * rh / samples).toInt().coerceIn(0, rh - 1)
+            val pl = leftBmp.getPixel(lw - 1, ly)
+            val pr = rightBmp.getPixel(0, ry)
+            val lumaL = (299 * ((pl ushr 16) and 0xFF) + 587 * ((pl ushr 8) and 0xFF) + 114 * (pl and 0xFF)) / 1000
+            val lumaR = (299 * ((pr ushr 16) and 0xFF) + 587 * ((pr ushr 8) and 0xFF) + 114 * (pr and 0xFF)) / 1000
+            if (lumaL < 220 && lumaR < 220 && kotlin.math.abs(lumaL - lumaR) < 48) {
+                matchingArt++
+            }
+        }
+        return matchingArt >= 35
     }
 
     /**
@@ -1127,6 +1163,7 @@ class PagerPageHolder(
                 crop2 = decoded2.second,
                 cropEnabled = true,
                 maxSwapDim = Int.MAX_VALUE,
+                transparentGutter = false,
             )
             if (combined != null) {
                 imageBitmap.recycle()

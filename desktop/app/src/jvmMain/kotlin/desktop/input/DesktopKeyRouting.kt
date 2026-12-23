@@ -122,6 +122,7 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_S -> if (!hasCommandMod) Key.S else null
         AwtKeyEvent.VK_T -> if (!hasCommandMod) Key.T else null
         AwtKeyEvent.VK_U -> if (!hasCommandMod) Key.U else null
+        AwtKeyEvent.VK_V -> if (!hasCommandMod) Key.V else null
         AwtKeyEvent.VK_W -> if (!hasCommandMod) Key.W else null
         AwtKeyEvent.VK_Z -> if (!hasCommandMod) Key.Z else null
         AwtKeyEvent.VK_SLASH -> when {
