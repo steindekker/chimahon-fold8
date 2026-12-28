@@ -1444,11 +1444,11 @@ fun DesktopPlayerScreen(
                 Key.A -> { seekBy(-5.0); true }
                 Key.D -> { seekBy(5.0); true }
                 Key.DirectionUp -> {
-                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", false)
+                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", true)
                     true
                 }
                 Key.DirectionDown -> {
-                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", true)
+                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", false)
                     true
                 }
                 Key.M -> { toggleMute(); true }
