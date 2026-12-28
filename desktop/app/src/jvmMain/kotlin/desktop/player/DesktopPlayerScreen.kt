@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -1776,6 +1777,16 @@ fun DesktopPlayerScreen(
         }
     }
 
+    LaunchedEffect(controlsVisible, mpvInitialized, activePanel, useGlRender) {
+        if (!useGlRender || !mpvInitialized || activePanel == Panels.SubtitleSettings) return@LaunchedEffect
+        val basePos = subtitlePreferences.subtitlePos().get().coerceIn(
+            SubtitlePreferences.POSITION_MIN,
+            SubtitlePreferences.POSITION_MAX,
+        )
+        val targetPos = if (controlsVisible) minOf(basePos, 86) else basePos
+        MPVLib.setPropertyInt("sub-pos", targetPos)
+    }
+
     val controlsHoverModifier = Modifier.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
@@ -2177,9 +2188,12 @@ fun DesktopPlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                topBarContent(
-                    controlsHoverModifier.background(Color.Black.copy(alpha = 0.22f)),
-                )
+                Column(modifier = controlsHoverModifier.fillMaxWidth()) {
+                    topBarContent(
+                        Modifier.background(Color(0xFF0E1016).copy(alpha = 0.58f)),
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
+                }
             }
 
             AnimatedVisibility(
@@ -2188,9 +2202,12 @@ fun DesktopPlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                bottomBarContent(
-                    controlsHoverModifier.background(Color.Black.copy(alpha = 0.22f)),
-                )
+                Column(modifier = controlsHoverModifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
+                    bottomBarContent(
+                        Modifier.background(Color(0xFF0E1016).copy(alpha = 0.58f)),
+                    )
+                }
             }
         } else {
             // Non-GL fallback (Windows SwingPanel): keep bars outside heavyweight Canvas.
@@ -2324,8 +2341,9 @@ fun DesktopPlayerScreen(
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Medium,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.65f))
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0E1016).copy(alpha = 0.68f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
@@ -2838,7 +2856,8 @@ private fun DesktopPlayerPanels(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xE6181A22))
+                            .background(Color(0xFF141620).copy(alpha = 0.78f))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -3017,7 +3036,7 @@ private fun PlayerOverlayDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.65f))
+            .background(Color.Black.copy(alpha = 0.42f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -3030,7 +3049,8 @@ private fun PlayerOverlayDialog(
                 .widthIn(min = 340.dp, max = 520.dp)
                 .padding(24.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF1E2028))
+                .background(Color(0xFF161822).copy(alpha = 0.84f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
