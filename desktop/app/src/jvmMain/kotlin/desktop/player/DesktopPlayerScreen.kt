@@ -1,10 +1,16 @@
 package desktop.player
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.AttributeSet
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -37,9 +46,12 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,8 +84,12 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -102,29 +119,63 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.player.AniyomiMPVView
+import eu.kanade.tachiyomi.ui.player.Panels
+import eu.kanade.tachiyomi.ui.player.PlayerViewModel.SubtitleCue
+import eu.kanade.tachiyomi.ui.player.controls.CARDS_MAX_WIDTH
 import eu.kanade.tachiyomi.ui.player.controls.NativeSubtitleGeometry
+import eu.kanade.tachiyomi.ui.player.controls.NativeSubtitleRectangle
 import eu.kanade.tachiyomi.ui.player.controls.SubtitleLookupRequest
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.AudioDelayCardTitle
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.DelayCard
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.DelayType
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.FiltersCard
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleDelayCard
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleDelayType
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleListPanel
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleSettingsColorsCard
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleSettingsTypographyCard
+import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitlesMiscellaneousCard
+import eu.kanade.tachiyomi.ui.player.controls.mergedHighlightBounds
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
+import eu.kanade.tachiyomi.ui.player.settings.AudioPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.player.utils.JimakuApi
 import eu.kanade.tachiyomi.ui.player.utils.JimakuEntry
 import eu.kanade.tachiyomi.ui.player.utils.JimakuFile
 import eu.kanade.tachiyomi.ui.player.utils.JimakuMediaGuess
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListEmptyReason
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTiming
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTrack
+import eu.kanade.tachiyomi.ui.player.utils.computeCueSeekTargetSeconds
+import eu.kanade.tachiyomi.ui.player.utils.decodeSubtitleCues
 import eu.kanade.tachiyomi.ui.player.utils.displayName
+import eu.kanade.tachiyomi.ui.player.utils.findActiveSubtitleCueMatch
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
+import eu.kanade.tachiyomi.ui.player.utils.isImageSubtitleCodec
 import eu.kanade.tachiyomi.ui.player.utils.matchedSrtFiles
+import eu.kanade.tachiyomi.ui.player.utils.maxSubtitleCueDuration
+import eu.kanade.tachiyomi.ui.player.utils.prepareSubtitleCues
 import eu.kanade.tachiyomi.ui.player.utils.selectBestJimakuEntry
+import eu.kanade.tachiyomi.ui.player.utils.subtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
 import eu.kanade.tachiyomi.util.system.toast
 import `is`.xyz.mpv.MPVLib
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import tachiyomi.domain.entries.anime.interactor.GetAnime
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.episode.interactor.GetEpisode
@@ -150,6 +201,15 @@ import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.roundToLong
 
+private class PlayerRuntimeRefs {
+    @Volatile var latestExactTimePos: Double = 0.0
+    var subtitleCuesJob: Job? = null
+    var backdropCaptureJob: Job? = null
+    var resumeAfterLookup: Boolean = false
+    var usedInitialHostList: Boolean = false
+    var swingHostWindow: java.awt.Window? = null
+}
+
 private val EMPTY_ATTRS = object : AttributeSet {}
 
 private val PLAYBACK_SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
@@ -159,6 +219,8 @@ private data class MpvTrackItem(
     val type: String,
     val label: String,
     val selected: Boolean,
+    val codec: String? = null,
+    val lang: String? = null,
 )
 
 private data class LocalSubtitleFile(
@@ -198,6 +260,11 @@ private data class PlayerSubtitleLookupUi(
     val anchorY: Float,
     val anchorWidth: Float,
     val anchorHeight: Float,
+    val cueStartSeconds: Double? = null,
+    val cueEndSeconds: Double? = null,
+    val nativeRectangles: List<NativeSubtitleRectangle> = emptyList(),
+    val matchedCharCount: Int = 0,
+    val matchOffset: Int = 0,
 )
 
 /**
@@ -286,12 +353,33 @@ private class MpvHostCanvas(
         )
         addMouseListener(
             object : MouseAdapter() {
-                override fun mouseClicked(e: MouseEvent) {
-                    if (e.button != MouseEvent.BUTTON1) return
+                private var pressX = 0
+                private var pressY = 0
+                private var pressButton = 0
+
+                override fun mousePressed(e: MouseEvent) {
+                    pressX = e.x
+                    pressY = e.y
+                    pressButton = e.button
+                }
+
+                override fun mouseReleased(e: MouseEvent) {
+                    if (e.button != MouseEvent.BUTTON1 || pressButton != MouseEvent.BUTTON1) return
+                    val dx = e.x - pressX
+                    val dy = e.y - pressY
+                    if (dx * dx + dy * dy > 100) return // drag, not click
                     if (e.clickCount >= 2) {
                         onDoubleClick()
                     } else {
-                        onClick(e.x.toFloat(), e.y.toFloat(), width, height)
+                        val tx = graphicsConfiguration?.defaultTransform
+                        val scaleX = tx?.scaleX ?: 1.0
+                        val scaleY = tx?.scaleY ?: 1.0
+                        onClick(
+                            (e.x * scaleX).toFloat(),
+                            (e.y * scaleY).toFloat(),
+                            (width * scaleX).toInt().coerceAtLeast(1),
+                            (height * scaleY).toInt().coerceAtLeast(1),
+                        )
                     }
                 }
             },
@@ -412,6 +500,19 @@ fun DesktopPlayerScreen(
     var tracks by remember { mutableStateOf<List<MpvTrackItem>>(emptyList()) }
     var activeAid by remember { mutableIntStateOf(-1) }
     var activeSid by remember { mutableIntStateOf(-1) }
+    var activeSecondarySid by remember { mutableIntStateOf(-1) }
+
+    var activePanel by remember { mutableStateOf(Panels.None) }
+    var subtitleListTrack by remember { mutableStateOf(SubtitleListTrack.Primary) }
+    var subtitleCues by remember { mutableStateOf<ImmutableList<SubtitleCue>>(persistentListOf()) }
+    var activeSubtitleCueIndices by remember { mutableStateOf<ImmutableSet<Int>>(persistentSetOf()) }
+    var activeSubtitleCueIndex by remember { mutableStateOf<Int?>(null) }
+    var nearestSubtitleCueIndex by remember { mutableStateOf<Int?>(null) }
+    var subtitleListEmptyReason by remember { mutableStateOf(SubtitleListEmptyReason.WaitingForCues) }
+    var subtitleListTiming by remember { mutableStateOf(SubtitleListTiming()) }
+    var maxSubtitleCueDurationSeconds by remember { mutableDoubleStateOf(0.0) }
+    val runtimeRefs = remember { PlayerRuntimeRefs() }
+    val subtitleJson = remember { Json { ignoreUnknownKeys = true } }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
@@ -423,16 +524,21 @@ fun DesktopPlayerScreen(
     var jimakuTitleInput by remember { mutableStateOf("") }
     var jimakuEditingApiKey by remember { mutableStateOf(false) }
     var lookupRequest by remember { mutableStateOf<PlayerSubtitleLookupUi?>(null) }
-    var resumeAfterLookup by remember { mutableStateOf(false) }
+    var frozenFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var frozenGeometries by remember { mutableStateOf<List<Pair<String, NativeSubtitleGeometry>>>(emptyList()) }
 
+    val useGlRender = remember { MpvRenderBridge.isAvailable }
     var mpvInitialized by remember { mutableStateOf(false) }
     var canvasReady by remember { mutableStateOf(false) }
+    val glSurfaceController = remember {
+        MpvGlSurfaceController(onReadyChanged = { ready -> canvasReady = ready })
+    }
     var pendingPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
     var currentPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
-    var usedInitialHostList by remember { mutableStateOf(false) }
     var currentSourceLang by remember { mutableStateOf("") }
     var videoOrigin by remember { mutableStateOf(Offset.Zero) }
     var videoSize by remember { mutableStateOf(IntSize.Zero) }
+    var rootWindowSize by remember { mutableStateOf(IntSize.Zero) }
 
     val mpvView = remember { AniyomiMPVView(context, EMPTY_ATTRS) }
 
@@ -444,10 +550,10 @@ fun DesktopPlayerScreen(
      * (back, next/previous episode, window close), where the composition's
      * rememberCoroutineScope is already cancelled.
      */
-    fun persistProgress() {
+    fun persistProgress(blocking: Boolean = false) {
         val ep = currentEpisode ?: return
         val dur = duration.roundToLong().coerceAtLeast(0L)
-        val pos = timePos.roundToLong().coerceAtLeast(0L)
+        val pos = runtimeRefs.latestExactTimePos.roundToLong().coerceAtLeast(timePos.roundToLong()).coerceAtLeast(0L)
         if (dur <= 0L && pos <= 0L) return
         val seen = ep.seen || (dur > 0L && pos.toDouble() / dur.toDouble() >= 0.85)
         val progress = EpisodeUpdate(
@@ -457,18 +563,21 @@ fun DesktopPlayerScreen(
             seen = seen,
         )
         val source = anime?.source
-        runBlocking {
-            withContext(Dispatchers.IO + NonCancellable) {
-                runCatching {
-                    val incognito = runCatching { getAnimeIncognitoState.await(source) }.getOrDefault(false)
-                    if (!incognito) {
-                        updateEpisode.await(progress)
-                        upsertAnimeHistory.await(AnimeHistoryUpdate(ep.id, Date(), 0))
-                    }
-                }.onFailure { err ->
-                    System.err.println("[desktop-player] persistProgress failed: $err")
+        val saveBlock: suspend () -> Unit = {
+            runCatching {
+                val incognito = runCatching { getAnimeIncognitoState.await(source) }.getOrDefault(false)
+                if (!incognito) {
+                    updateEpisode.await(progress)
+                    upsertAnimeHistory.await(AnimeHistoryUpdate(ep.id, Date(), 0))
                 }
+            }.onFailure { err ->
+                System.err.println("[desktop-player] persistProgress failed: $err")
             }
+        }
+        if (blocking) {
+            runBlocking { withContext(Dispatchers.IO + NonCancellable) { saveBlock() } }
+        } else {
+            scope.launch(Dispatchers.IO + NonCancellable) { saveBlock() }
         }
     }
 
@@ -482,6 +591,7 @@ fun DesktopPlayerScreen(
             val id = MPVLib.getPropertyInt("track-list/$i/id") ?: continue
             val title = MPVLib.getPropertyString("track-list/$i/title")?.takeIf { it.isNotBlank() }
             val lang = MPVLib.getPropertyString("track-list/$i/lang")?.takeIf { it.isNotBlank() }
+            val codec = MPVLib.getPropertyString("track-list/$i/codec")?.takeIf { it.isNotBlank() }
             val selected = MPVLib.getPropertyBoolean("track-list/$i/selected") ?: false
             val label = when {
                 title != null && lang != null -> "$title ($lang)"
@@ -489,11 +599,139 @@ fun DesktopPlayerScreen(
                 lang != null -> lang
                 else -> "Track $id"
             }
-            list.add(MpvTrackItem(id = id, type = type, label = label, selected = selected))
+            list.add(MpvTrackItem(id = id, type = type, label = label, selected = selected, codec = codec, lang = lang))
         }
         tracks = list
         activeAid = MPVLib.getPropertyString("aid")?.toIntOrNull() ?: -1
         activeSid = MPVLib.getPropertyString("sid")?.toIntOrNull() ?: -1
+        activeSecondarySid = MPVLib.getPropertyString("secondary-sid")?.toIntOrNull() ?: -1
+    }
+
+    fun selectPreferredJapaneseSubtitle(): Boolean {
+        if (!mpvInitialized) return false
+        refreshTracks()
+        val subs = tracks.filter { it.type == "sub" && !isImageSubtitleCodec(it.codec) }
+        if (subs.isEmpty()) return false
+        fun isJapanese(t: MpvTrackItem): Boolean {
+            val l = t.lang?.trim()?.lowercase().orEmpty()
+            val lbl = t.label.lowercase()
+            return l in setOf("ja", "jpn", "jp") ||
+                l.startsWith("ja-") || l.startsWith("ja_") ||
+                lbl.contains("japanese") || lbl.contains("日本語") ||
+                lbl.contains(".ja.") || lbl.contains("(ja)") || lbl.contains("(jpn)") ||
+                lbl.contains("jpn")
+        }
+        fun isSrt(t: MpvTrackItem): Boolean {
+            val c = t.codec?.trim()?.lowercase().orEmpty()
+            val lbl = t.label.lowercase()
+            return c == "subrip" || c == "srt" || lbl.contains("subrip") || lbl.contains("srt")
+        }
+        fun isAss(t: MpvTrackItem): Boolean {
+            val c = t.codec?.trim()?.lowercase().orEmpty()
+            val lbl = t.label.lowercase()
+            return c == "ass" || c == "ssa" || lbl.contains("ass") || lbl.contains("ssa")
+        }
+        val jpSubs = subs.filter(::isJapanese)
+        val best = jpSubs.firstOrNull(::isSrt)
+            ?: jpSubs.firstOrNull(::isAss)
+            ?: jpSubs.firstOrNull()
+            ?: return false
+        mpvView.sid = best.id
+        activeSid = best.id
+        refreshTracks()
+        return true
+    }
+
+    fun currentSubtitleListTiming(track: SubtitleListTrack = subtitleListTrack): SubtitleListTiming {
+        if (!mpvInitialized) return SubtitleListTiming()
+        return if (track == SubtitleListTrack.Secondary) {
+            val delay = runCatching { MPVLib.getPropertyDouble("secondary-sub-delay") }.getOrNull()
+                ?.takeIf { it.isFinite() } ?: 0.0
+            SubtitleListTiming(speed = 1.0, delaySeconds = delay)
+        } else {
+            val subSpeed = runCatching { MPVLib.getPropertyDouble("sub-speed") }.getOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            val delay = runCatching { MPVLib.getPropertyDouble("sub-delay") }.getOrNull()
+                ?.takeIf { it.isFinite() } ?: 0.0
+            SubtitleListTiming(speed = subSpeed, delaySeconds = delay)
+        }
+    }
+
+    fun updateActiveSubtitleCue(posSeconds: Double = runtimeRefs.latestExactTimePos) {
+        if (activePanel != Panels.SubtitleSideList || !mpvInitialized) return
+        val track = subtitleListTrack
+        val timing = currentSubtitleListTiming(track)
+        subtitleListTiming = timing
+        val subStart = if (track == SubtitleListTrack.Secondary) {
+            runCatching { MPVLib.getPropertyDouble("secondary-sub-start") }.getOrNull()
+        } else {
+            runCatching { MPVLib.getPropertyDouble("sub-start") }.getOrNull()
+        }
+        val match = findActiveSubtitleCueMatch(
+            cues = subtitleCues,
+            maxCueDuration = maxSubtitleCueDurationSeconds,
+            subStart = subStart,
+            playbackPosSeconds = posSeconds,
+            timing = timing,
+        )
+        val activeSet = match.activeIndices.toImmutableSet()
+        if (activeSubtitleCueIndices != activeSet) activeSubtitleCueIndices = activeSet
+        if (activeSubtitleCueIndex != match.anchorCueIndex) activeSubtitleCueIndex = match.anchorCueIndex
+        if (nearestSubtitleCueIndex != match.nearestCueIndex) nearestSubtitleCueIndex = match.nearestCueIndex
+    }
+
+    fun refreshSubtitleCues() {
+        if (!mpvInitialized || activePanel != Panels.SubtitleSideList) return
+        if (activeSecondarySid == -1 && subtitleListTrack == SubtitleListTrack.Secondary) {
+            subtitleListTrack = SubtitleListTrack.Primary
+        }
+        val track = subtitleListTrack
+        val sid = if (track == SubtitleListTrack.Secondary) activeSecondarySid else activeSid
+        if (sid == -1) {
+            runtimeRefs.subtitleCuesJob?.cancel()
+            subtitleCues = persistentListOf()
+            activeSubtitleCueIndices = persistentSetOf()
+            activeSubtitleCueIndex = null
+            nearestSubtitleCueIndex = null
+            subtitleListEmptyReason = SubtitleListEmptyReason.NoTrackSelected
+            subtitleListTiming = currentSubtitleListTiming(track)
+            return
+        }
+        val trackMeta = tracks.firstOrNull { it.type == "sub" && it.id == sid }
+        subtitleListEmptyReason = if (isImageSubtitleCodec(trackMeta?.codec)) {
+            SubtitleListEmptyReason.ImageBasedTrack
+        } else {
+            SubtitleListEmptyReason.WaitingForCues
+        }
+        val options = subtitlePreferences.subtitleRegexFilterOptions()
+        runtimeRefs.subtitleCuesJob?.cancel()
+        runtimeRefs.subtitleCuesJob = scope.launch(Dispatchers.Default) {
+            val rawJson = if (track == SubtitleListTrack.Primary) {
+                runCatching { MPVLib.getPropertyString("sub-lines") }.getOrNull()
+            } else {
+                runCatching { MPVLib.getPropertyString("secondary-sub-lines") }.getOrNull()
+            }
+            val rawCues = decodeSubtitleCues(rawJson, subtitleJson)
+            val prepared = prepareSubtitleCues(rawCues, options)
+            val maxDur = maxSubtitleCueDuration(prepared)
+            val immutable = prepared.toImmutableList()
+            withContext(Dispatchers.Main) {
+                if (activePanel != Panels.SubtitleSideList || subtitleListTrack != track) return@withContext
+                maxSubtitleCueDurationSeconds = maxDur
+                subtitleCues = immutable
+                updateActiveSubtitleCue()
+            }
+        }
+    }
+
+    fun selectSubtitleCue(cueIndex: Int) {
+        val cue = subtitleCues.firstOrNull { it.index == cueIndex } ?: return
+        val target = computeCueSeekTargetSeconds(cue, currentSubtitleListTiming(), duration)
+        if (mpvInitialized && target.isFinite()) {
+            timePos = target
+            runtimeRefs.latestExactTimePos = target
+            MPVLib.command(arrayOf("seek", target.toString(), "absolute+exact"))
+        }
     }
 
     fun exitPlayer() {
@@ -524,6 +762,16 @@ fun DesktopPlayerScreen(
 
     fun togglePause() {
         if (!mpvInitialized) return
+        if (lookupRequest != null) {
+            runtimeRefs.backdropCaptureJob?.cancel()
+            runtimeRefs.backdropCaptureJob = null
+            lookupRequest = null
+            frozenFrameBitmap = null
+            frozenGeometries = emptyList()
+            runtimeRefs.resumeAfterLookup = false
+            MPVLib.setPropertyBoolean("pause", false)
+            return
+        }
         val next = !isPaused
         MPVLib.setPropertyBoolean("pause", next)
         if (next) persistProgress()
@@ -731,29 +979,144 @@ fun DesktopPlayerScreen(
         }
     }
 
+    fun captureFrozenFrameForBackdrop(): ImageBitmap? {
+        if (!mpvInitialized) return null
+        val tmpFile = File(context.cacheDir, "desktop_player_backdrop.jpg")
+        return runCatching {
+            tmpFile.delete()
+            // Use "window" mode so subtitles and letterbox geometry match the live window pixel-for-pixel
+            // (keeping NativeSubtitleGeometry highlight rects and re-tap hitboxes perfectly aligned).
+            MPVLib.command(arrayOf("screenshot-to-file", tmpFile.absolutePath, "window"))
+            if (!tmpFile.isFile || tmpFile.length() <= 0L) {
+                MPVLib.command(arrayOf("screenshot-to-file", tmpFile.absolutePath, "subtitles"))
+            }
+            if (!tmpFile.isFile || tmpFile.length() <= 0L) return@runCatching null
+            org.jetbrains.skia.Image.makeFromEncoded(tmpFile.readBytes()).toComposeImageBitmap()
+        }.getOrNull().also {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
+    suspend fun captureScreenshotForAnki(): Bitmap? = withContext(Dispatchers.IO) {
+        if (!mpvInitialized) return@withContext null
+        val tmpFile = File(context.cacheDir, "desktop_anki_screenshot_${System.nanoTime()}.png")
+        val flag = if (subtitlePreferences.screenshotSubtitles().get()) "subtitles" else "video"
+        runCatching {
+            tmpFile.delete()
+            MPVLib.command(arrayOf("screenshot-to-file", tmpFile.absolutePath, flag))
+            if (!tmpFile.isFile || tmpFile.length() <= 0L) return@runCatching null
+            BitmapFactory.decodeFile(tmpFile.absolutePath)
+        }.getOrNull().also {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
+    suspend fun captureSentenceAudioForAnki(startSeconds: Double?, endSeconds: Double?): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (!mpvInitialized) return@withContext null
+            val inputPath = MPVLib.getPropertyString("path")?.takeIf { it.isNotBlank() }
+                ?: currentPlayback?.url?.takeIf { it.isNotBlank() }
+                ?: return@withContext null
+            val rawStart = startSeconds
+                ?: MPVLib.getPropertyDouble("sub-start")
+                ?: (runtimeRefs.latestExactTimePos - 2.0).coerceAtLeast(0.0)
+            val rawEnd = endSeconds
+                ?: MPVLib.getPropertyDouble("sub-end")
+                ?: (rawStart + 4.0)
+            if (!rawStart.isFinite() || !rawEnd.isFinite() || rawEnd <= rawStart) return@withContext null
+            val padBefore = subtitlePreferences.subtitleAudioPaddingBeforeMillis().get()
+                .coerceIn(0, SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS) / 1000.0
+            val padAfter = subtitlePreferences.subtitleAudioPaddingAfterMillis().get()
+                .coerceIn(0, SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS) / 1000.0
+            val start = (rawStart - padBefore).coerceAtLeast(0.0)
+            val durationSec = (rawEnd + padAfter - start).coerceIn(0.2, 30.0)
+
+            val outFile = File(context.cacheDir, "desktop_anki_audio_${System.nanoTime()}.m4a")
+            runCatching {
+                // Respect the active audio track (e.g. Japanese track on dual-audio anime).
+                var audioInputPath = inputPath
+                var audioStreamIndex: Int? = null
+                val trackCount = MPVLib.getPropertyInt("track-list/count") ?: 0
+                var embeddedAudioIdx = 0
+                for (i in 0 until trackCount) {
+                    if (MPVLib.getPropertyString("track-list/$i/type") != "audio") continue
+                    val isExternal = MPVLib.getPropertyBoolean("track-list/$i/external") == true
+                    val isSelected = MPVLib.getPropertyBoolean("track-list/$i/selected") == true
+                    if (isSelected) {
+                        if (isExternal) {
+                            val extPath = MPVLib.getPropertyString("track-list/$i/external-filename")
+                            if (!extPath.isNullOrBlank()) audioInputPath = extPath
+                        } else {
+                            audioStreamIndex = embeddedAudioIdx
+                        }
+                        break
+                    }
+                    if (!isExternal) embeddedAudioIdx++
+                }
+                val headers = currentPlayback?.headers.orEmpty()
+                val cmd = buildList {
+                    add("ffmpeg")
+                    add("-nostdin")
+                    add("-hide_banner")
+                    add("-loglevel"); add("error")
+                    if (audioInputPath.startsWith("http", ignoreCase = true) && headers.isNotEmpty()) {
+                        add("-headers")
+                        add(headers.joinToString("") { (k, v) -> "$k: $v\r\n" })
+                    }
+                    add("-ss"); add("%.3f".format(java.util.Locale.ROOT, start))
+                    add("-i"); add(audioInputPath)
+                    add("-t"); add("%.3f".format(java.util.Locale.ROOT, durationSec))
+                    if (audioStreamIndex != null) {
+                        add("-map"); add("0:a:$audioStreamIndex")
+                    }
+                    add("-vn"); add("-sn"); add("-dn")
+                    add("-c:a"); add("aac")
+                    add("-b:a"); add("128k")
+                    add("-y"); add(outFile.absolutePath)
+                }
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    return@runCatching null
+                }
+                if (proc.exitValue() == 0 && outFile.isFile && outFile.length() > 0L) {
+                    outFile.readBytes()
+                } else {
+                    null
+                }
+            }.getOrNull().also {
+                runCatching { outFile.delete() }
+            }
+        }
+
     fun pauseForSubtitleLookup() {
         if (!mpvInitialized) return
-        resumeAfterLookup = !isPaused
+        if (lookupRequest == null) {
+            runtimeRefs.resumeAfterLookup = !isPaused
+        }
         if (!isPaused) {
             MPVLib.setPropertyBoolean("pause", true)
         }
     }
 
     fun closeSubtitleLookup() {
+        runtimeRefs.backdropCaptureJob?.cancel()
+        runtimeRefs.backdropCaptureJob = null
         lookupRequest = null
-        if (resumeAfterLookup && mpvInitialized) {
+        frozenFrameBitmap = null
+        frozenGeometries = emptyList()
+        if (runtimeRefs.resumeAfterLookup && mpvInitialized) {
             MPVLib.setPropertyBoolean("pause", false)
         }
-        resumeAfterLookup = false
+        runtimeRefs.resumeAfterLookup = false
     }
 
-    fun openSubtitleLookup(request: SubtitleLookupRequest) {
-        if (lookupRequest != null) {
-            closeSubtitleLookup()
-            return
-        }
-        pauseForSubtitleLookup()
-        lookupRequest = PlayerSubtitleLookupUi(
+    fun openSubtitleLookup(
+        request: SubtitleLookupRequest,
+        geometries: List<Pair<String, NativeSubtitleGeometry>> = emptyList(),
+    ) {
+        val nextUi = PlayerSubtitleLookupUi(
             lookupString = request.lookupString,
             fullText = request.fullText,
             charOffset = request.charOffset,
@@ -761,7 +1124,47 @@ fun DesktopPlayerScreen(
             anchorY = request.anchorY,
             anchorWidth = request.anchorWidth,
             anchorHeight = request.anchorHeight,
+            cueStartSeconds = request.cueStartSeconds,
+            cueEndSeconds = request.cueEndSeconds,
+            nativeRectangles = request.nativeRectangles,
         )
+        val wasOpen = lookupRequest != null
+        pauseForSubtitleLookup()
+        // Restore true window DisplayMetrics before OcrLookupPopup lays out (nested Android views
+        // hosted in DesktopViewHost can overwrite global displayMetrics with their own child size).
+        if (rootWindowSize.width > 0 && rootWindowSize.height > 0) {
+            syncDesktopDisplayMetrics(context, rootWindowSize.width, rootWindowSize.height)
+        }
+        if (useGlRender) {
+            // Pure Compose OpenGL surface: popup and highlight float directly over live mpv video!
+            if (!wasOpen) frozenGeometries = geometries
+            lookupRequest = nextUi
+            return
+        }
+        if (wasOpen) {
+            lookupRequest = nextUi
+            return
+        }
+        // Fallback SwingPanel path: capture frozen frame off EDT so "window" screenshots match 1:1.
+        runtimeRefs.backdropCaptureJob?.cancel()
+        runtimeRefs.backdropCaptureJob = scope.launch {
+            val captured = withContext(Dispatchers.IO) { captureFrozenFrameForBackdrop() }
+            if (rootWindowSize.width > 0 && rootWindowSize.height > 0) {
+                syncDesktopDisplayMetrics(context, rootWindowSize.width, rootWindowSize.height)
+            }
+            frozenFrameBitmap = captured
+            frozenGeometries = geometries
+            lookupRequest = nextUi
+        }
+    }
+
+    fun readCurrentSubtitleGeometries(): List<Pair<String, NativeSubtitleGeometry>> {
+        if (!mpvInitialized) return emptyList()
+        return sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
+            .mapNotNull { property ->
+                NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))?.let { property to it }
+            }
+            .toList()
     }
 
     /**
@@ -769,17 +1172,25 @@ fun DesktopPlayerScreen(
      * `sub-text-geometry`; translate the canvas click into window coordinates
      * (the desktop video area sits below the top bar).
      */
-    fun lookupSubtitleAt(x: Float, y: Float, width: Int, height: Int): Boolean {
-        if (lookupRequest != null) {
-            closeSubtitleLookup()
-            return true
+    fun lookupSubtitleAt(x: Float, y: Float, width: Int, height: Int, useFrozen: Boolean = false): Boolean {
+        val geometries = if (useFrozen && frozenGeometries.isNotEmpty()) {
+            frozenGeometries
+        } else {
+            readCurrentSubtitleGeometries()
         }
-        val request = sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
-            .mapNotNull { property ->
-                NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))
-                    ?.lookupAt(x, y, width, height, property)
+        val request = geometries
+            .asSequence()
+            .mapNotNull { (property, geom) ->
+                geom.lookupAt(x, y, width, height, property)
             }
-            .firstOrNull() ?: return false
+            .firstOrNull()
+        if (request == null) {
+            if (lookupRequest != null) {
+                closeSubtitleLookup()
+                return true
+            }
+            return false
+        }
         openSubtitleLookup(
             request.copy(
                 anchorX = request.anchorX + videoOrigin.x,
@@ -787,11 +1198,13 @@ fun DesktopPlayerScreen(
                 lineLeft = request.lineLeft + videoOrigin.x,
                 lineTop = request.lineTop + videoOrigin.y,
             ),
+            geometries = geometries,
         )
         return true
     }
 
     fun lookupCurrentSubtitle() {
+        val geometries = readCurrentSubtitleGeometries()
         val text = sequenceOf("sub-text", "secondary-sub-text")
             .mapNotNull { property -> MPVLib.getPropertyString(property)?.takeIf { it.isNotBlank() } }
             .firstOrNull()
@@ -803,6 +1216,8 @@ fun DesktopPlayerScreen(
         if (lookup.isBlank()) return
         val w = videoSize.width.coerceAtLeast(1280).toFloat()
         val h = videoSize.height.coerceAtLeast(720).toFloat()
+        val subStart = MPVLib.getPropertyDouble("sub-start")
+        val subEnd = MPVLib.getPropertyDouble("sub-end")
         openSubtitleLookup(
             SubtitleLookupRequest(
                 lookupString = lookup,
@@ -820,13 +1235,17 @@ fun DesktopPlayerScreen(
                 lineTop = videoOrigin.y + h * 0.80f,
                 lineWidth = w * 0.5f,
                 lineHeight = h * 0.1f,
+                cueStartSeconds = subStart,
+                cueEndSeconds = subEnd,
             ),
+            geometries = geometries,
         )
     }
 
     BackHandler {
         when {
             lookupRequest != null -> closeSubtitleLookup()
+            activePanel != Panels.None -> activePanel = Panels.None
             jimakuDialogOpen -> {
                 jimakuDialogOpen = false
                 jimakuState = JimakuUiState.Idle
@@ -836,6 +1255,12 @@ fun DesktopPlayerScreen(
             showAudioDialog -> showAudioDialog = false
             speedMenuOpen -> speedMenuOpen = false
             else -> exitPlayer()
+        }
+    }
+
+    LaunchedEffect(activePanel, subtitleListTrack, activeSid, activeSecondarySid, tracks, mpvInitialized) {
+        if (activePanel == Panels.SubtitleSideList && mpvInitialized) {
+            refreshSubtitleCues()
         }
     }
 
@@ -871,16 +1296,30 @@ fun DesktopPlayerScreen(
                     when (property) {
                         "aid" -> activeAid = value.toIntOrNull() ?: -1
                         "sid" -> activeSid = value.toIntOrNull() ?: -1
+                        "secondary-sid" -> activeSecondarySid = value.toIntOrNull() ?: -1
                     }
                 }
             }
 
+            private var lastUiTimePos = -1.0
+
             override fun eventProperty(property: String, value: Double) {
-                SwingUtilities.invokeLater {
-                    when (property) {
-                        "time-pos" -> if (!isSeekingSlider) timePos = value.coerceAtLeast(0.0)
-                        "speed" -> speed = value
+                when (property) {
+                    "time-pos" -> {
+                        val clamped = value.coerceAtLeast(0.0)
+                        runtimeRefs.latestExactTimePos = clamped
+                        // Throttle UI seekbar updates to 4 Hz to avoid 60 fps full-screen Skiko redraws.
+                        if (kotlin.math.abs(clamped - lastUiTimePos) >= 0.25) {
+                            lastUiTimePos = clamped
+                            SwingUtilities.invokeLater {
+                                if (!isSeekingSlider) timePos = clamped
+                                if (activePanel == Panels.SubtitleSideList) {
+                                    updateActiveSubtitleCue(clamped)
+                                }
+                            }
+                        }
                     }
+                    "speed" -> SwingUtilities.invokeLater { speed = value }
                 }
             }
 
@@ -908,14 +1347,12 @@ fun DesktopPlayerScreen(
                         loaded.localSubs.forEach { sub ->
                             MPVLib.command(arrayOf("sub-add", sub.path, "auto", sub.title))
                         }
-                        if (loaded.localSubs.isNotEmpty()) {
-                            val localSubTitle = loaded.localSubs.first().title
-                            scope.launch {
-                                kotlinx.coroutines.delay(350)
-                                if (activeSid == -1) {
-                                    selectSubtitleByTitle(localSubTitle)
-                                    refreshTracks()
-                                }
+                        val localSubTitle = loaded.localSubs.firstOrNull()?.title
+                        scope.launch {
+                            kotlinx.coroutines.delay(450)
+                            if (!selectPreferredJapaneseSubtitle() && localSubTitle != null && activeSid == -1) {
+                                selectSubtitleByTitle(localSubTitle)
+                                refreshTracks()
                             }
                         }
                         if (loaded.resumeSeconds > 5.0) {
@@ -952,6 +1389,13 @@ fun DesktopPlayerScreen(
             val cacheDir = File(context.cacheDir, "mpv").apply { mkdirs() }
             MPVLib.addObserver(observer)
             mpvView.initialize(configDir.absolutePath, cacheDir.absolutePath, logLvl = "warn")
+            if (useGlRender) {
+                MPVLib.setPropertyString("vo", "libmpv")
+            }
+            // Let our host UI receive mouse/keyboard events instead of mpv's child window.
+            MPVLib.setPropertyBoolean("input-cursor", false)
+            MPVLib.setPropertyBoolean("input-vo-keyboard", false)
+            MPVLib.setPropertyBoolean("input-default-bindings", false)
             // Ensure an audible default volume on desktop.
             volume = MPVLib.getPropertyInt("volume") ?: 100
             mpvInitialized = true
@@ -963,13 +1407,18 @@ fun DesktopPlayerScreen(
         }.isSuccess
 
         onDispose {
-            persistProgress()
+            persistProgress(blocking = true)
             streamProxy.close()
+            if (useGlRender) {
+                glSurfaceController.dispose()
+            }
             if (ok) {
                 MPVLib.removeObserver(observer)
                 runCatching {
                     mpvView.isExiting = true
-                    mpvView.dispatchSurfaceDestroyed()
+                    if (!useGlRender) {
+                        mpvView.dispatchSurfaceDestroyed()
+                    }
                     mpvView.destroyPlayer()
                 }.onFailure { err ->
                     System.err.println("[desktop-player] MPV destroy error: $err")
@@ -979,20 +1428,48 @@ fun DesktopPlayerScreen(
     }
 
     // Keyboard shortcuts while player is active.
-    DisposableEffect(mpvInitialized, isPaused, volume, isMuted) {
+    DisposableEffect(mpvInitialized) {
         val prev = DesktopReaderInput.keyHandler
         DesktopReaderInput.keyHandler = { key ->
             when (key) {
                 Key.Spacebar -> { togglePause(); true }
-                Key.DirectionLeft -> { seekBy(-5.0); true }
-                Key.DirectionRight -> { seekBy(5.0); true }
-                Key.DirectionUp -> { adjustVolume(5); true }
-                Key.DirectionDown -> { adjustVolume(-5); true }
+                Key.DirectionLeft -> {
+                    if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "-1"))
+                    true
+                }
+                Key.DirectionRight -> {
+                    if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "1"))
+                    true
+                }
+                Key.A -> { seekBy(-5.0); true }
+                Key.D -> { seekBy(5.0); true }
+                Key.DirectionUp -> {
+                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", false)
+                    true
+                }
+                Key.DirectionDown -> {
+                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", true)
+                    true
+                }
                 Key.M -> { toggleMute(); true }
-                Key.L -> { lookupCurrentSubtitle(); true }
+                Key.L -> {
+                    activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
+                    true
+                }
+                Key.S -> { showSubtitleDialog = !showSubtitleDialog; true }
+                Key.T -> { if (tracks.any { it.type == "audio" }) showAudioDialog = !showAudioDialog; true }
+                Key.V -> {
+                    activePanel = if (activePanel == Panels.VideoFilters) Panels.None else Panels.VideoFilters
+                    true
+                }
                 Key.F, Key.F11 -> { onToggleFullscreen(); true }
                 Key.Escape -> {
-                    if (isFullscreen) onToggleFullscreen() else exitPlayer()
+                    when {
+                        lookupRequest != null -> closeSubtitleLookup()
+                        activePanel != Panels.None -> activePanel = Panels.None
+                        isFullscreen -> onToggleFullscreen()
+                        else -> exitPlayer()
+                    }
                     true
                 }
                 else -> false
@@ -1044,8 +1521,8 @@ fun DesktopPlayerScreen(
                 ?: return@withContext Result.failure(IllegalStateException("Episode not found."))
             val source = sourceManager.getOrStub(loadedAnime.source)
 
-            val hosters: List<Hoster> = if (!usedInitialHostList && !initialHostListJson.isNullOrBlank()) {
-                usedInitialHostList = true
+            val hosters: List<Hoster> = if (!runtimeRefs.usedInitialHostList && !initialHostListJson.isNullOrBlank()) {
+                runtimeRefs.usedInitialHostList = true
                 runCatching { initialHostListJson.toHosterList() }.getOrDefault(emptyList())
             } else {
                 EpisodeLoader.getHosters(loadedEp, loadedAnime, source)
@@ -1127,15 +1604,27 @@ fun DesktopPlayerScreen(
             playback.url
         }
         loadingMessage = "Buffering..."
-        mpvView.loadFileWhenSurfaceReady(targetUrl)
+        if (useGlRender) {
+            MPVLib.command(arrayOf("loadfile", targetUrl, "replace"))
+        } else {
+            mpvView.loadFileWhenSurfaceReady(targetUrl)
+        }
     }
 
     val currentIdx = episodeList.indexOfFirst { it.id == activeEpisodeId }
     val prevEp = if (currentIdx > 0) episodeList[currentIdx - 1] else null
     val nextEp = if (currentIdx in 0 until episodeList.lastIndex) episodeList[currentIdx + 1] else null
-    val audioTracks = tracks.filter { it.type == "audio" }
-    val subTracks = tracks.filter { it.type == "sub" }
+    val audioTracks = remember(tracks) { tracks.filter { it.type == "audio" } }
+    val subTracks = remember(tracks) { tracks.filter { it.type == "sub" } }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootWindowSize = coords.size
+                syncDesktopDisplayMetrics(context, coords.size.width, coords.size.height)
+            },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1176,6 +1665,42 @@ fun DesktopPlayerScreen(
                 }
             }
             IconButton(
+                onClick = {
+                    activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
+                },
+                enabled = mpvInitialized,
+            ) {
+                Icon(
+                    Icons.Default.FormatListBulleted,
+                    contentDescription = "Subtitle overview",
+                    tint = if (activePanel == Panels.SubtitleSideList) {
+                        MaterialTheme.colorScheme.primary
+                    } else if (mpvInitialized) {
+                        Color.White
+                    } else {
+                        Color(0xFF555762)
+                    },
+                )
+            }
+            IconButton(
+                onClick = {
+                    activePanel = if (activePanel == Panels.SubtitleSettings) Panels.None else Panels.SubtitleSettings
+                },
+                enabled = mpvInitialized,
+            ) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = "Subtitle appearance & size",
+                    tint = if (activePanel == Panels.SubtitleSettings) {
+                        MaterialTheme.colorScheme.primary
+                    } else if (mpvInitialized) {
+                        Color.White
+                    } else {
+                        Color(0xFF555762)
+                    },
+                )
+            }
+            IconButton(
                 onClick = ::lookupCurrentSubtitle,
                 enabled = mpvInitialized && subTracks.isNotEmpty(),
             ) {
@@ -1194,7 +1719,25 @@ fun DesktopPlayerScreen(
             }
         }
 
-        // Video surface hosted in a heavyweight AWT Canvas (native HWND / X11 ID -> mpv wid).
+        // Video surface: on Linux we use libmpv's OpenGL Render API directly inside a pure
+        // Compose Canvas (zero SwingPanel/X11 hacks — popups, highlights, and panels float over live video).
+        // On platforms without mpv_render_jni (e.g. Windows), fall back to heavyweight SwingPanel.
+        val hasOverlay = showSubtitleDialog ||
+            showAudioDialog ||
+            showEpisodesDialog ||
+            jimakuDialogOpen ||
+            speedMenuOpen ||
+            activePanel != Panels.None ||
+            lookupRequest != null
+        if (!useGlRender) {
+            LaunchedEffect(hasOverlay) {
+                androidx.compose.runtime.withFrameNanos { }
+                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
+                androidx.compose.runtime.withFrameNanos { }
+                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
+            }
+        }
+        val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1205,21 +1748,118 @@ fun DesktopPlayerScreen(
                     videoSize = coords.size
                 },
         ) {
-            SwingPanel(
-                modifier = Modifier.fillMaxSize(),
-                factory = {
-                    MpvHostCanvas(
-                        mpvView = mpvView,
-                        onReadyChanged = { ready -> canvasReady = ready },
-                        onClick = { x, y, w, h ->
-                            if (!lookupSubtitleAt(x, y, w, h)) {
+            val activeLookup = lookupRequest
+            if (useGlRender) {
+                if (mpvInitialized) {
+                    MpvVideoCanvas(
+                        controller = glSurfaceController,
+                        onTap = { x, y, w, h ->
+                            if (!lookupSubtitleAt(x, y, w, h, useFrozen = activeLookup != null)) {
                                 togglePause()
                             }
                         },
-                        onDoubleClick = onToggleFullscreen,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                },
-            )
+                }
+                if (activeLookup != null && activeLookup.matchedCharCount > 0 && activeLookup.nativeRectangles.isNotEmpty()) {
+                    ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                        val start = activeLookup.charOffset + activeLookup.matchOffset
+                        val end = start + activeLookup.matchedCharCount
+                        activeLookup.nativeRectangles.mergedHighlightBounds(start, end).forEach { rect ->
+                            drawRect(highlightColor, rect.topLeft, rect.size)
+                        }
+                    }
+                }
+            } else {
+                // Fallback SwingPanel path (non-Linux / no GL render bridge): frozen backdrop + SwingPanel
+                val backdrop = frozenFrameBitmap
+                if (activeLookup != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(activeLookup, videoSize) {
+                                detectTapGestures { offset ->
+                                    lookupSubtitleAt(
+                                        x = offset.x,
+                                        y = offset.y,
+                                        width = videoSize.width.coerceAtLeast(1),
+                                        height = videoSize.height.coerceAtLeast(1),
+                                        useFrozen = true,
+                                    )
+                                }
+                            },
+                    ) {
+                        if (backdrop != null) {
+                            Image(
+                                bitmap = backdrop,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (activeLookup.matchedCharCount > 0 && activeLookup.nativeRectangles.isNotEmpty()) {
+                            ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                                val start = activeLookup.charOffset + activeLookup.matchOffset
+                                val end = start + activeLookup.matchedCharCount
+                                activeLookup.nativeRectangles.mergedHighlightBounds(start, end).forEach { rect ->
+                                    drawRect(highlightColor, rect.topLeft, rect.size)
+                                }
+                            }
+                        }
+                    }
+                }
+                SwingPanel(
+                    modifier = if (hasOverlay) Modifier.size(0.dp) else Modifier.fillMaxSize(),
+                    factory = {
+                        MpvHostCanvas(
+                            mpvView = mpvView,
+                            onReadyChanged = { ready -> canvasReady = ready },
+                            onClick = { x, y, w, h ->
+                                if (!lookupSubtitleAt(x, y, w, h)) {
+                                    togglePause()
+                                }
+                            },
+                            onDoubleClick = onToggleFullscreen,
+                        )
+                    },
+                    update = { canvas ->
+                        val shouldShow = !hasOverlay
+                        var changed = false
+                        if (canvas.isVisible != shouldShow) {
+                            canvas.isVisible = shouldShow
+                            changed = true
+                        }
+                        canvas.parent?.let { p ->
+                            if (p.background != java.awt.Color.BLACK) {
+                                p.background = java.awt.Color.BLACK
+                            }
+                            if (p.isVisible != shouldShow) {
+                                p.isVisible = shouldShow
+                                changed = true
+                            }
+                        }
+                        val ancestor = SwingUtilities.getWindowAncestor(canvas)
+                        if (ancestor != null) {
+                            runtimeRefs.swingHostWindow = ancestor
+                            if (ancestor.background != java.awt.Color.BLACK) {
+                                ancestor.background = java.awt.Color.BLACK
+                            }
+                            (ancestor as? javax.swing.RootPaneContainer)?.contentPane?.let { cp ->
+                                if (cp.background != java.awt.Color.BLACK) {
+                                    cp.background = java.awt.Color.BLACK
+                                }
+                            }
+                        }
+                        if (changed && ancestor != null) {
+                            canvas.parent?.revalidate()
+                            SwingUtilities.invokeLater {
+                                requestSkiaRedraw(ancestor)
+                                SwingUtilities.invokeLater { requestSkiaRedraw(ancestor) }
+                            }
+                        }
+                    },
+                )
+            }
         }
 
         // Status strip while resolving / buffering / failed.
@@ -1261,55 +1901,31 @@ fun DesktopPlayerScreen(
                 .background(Color(0xFF111218))
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
         ) {
-            val shownPos = if (isSeekingSlider) sliderPos else timePos
-            val maxDur = duration.coerceAtLeast(1.0)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = formatTime(shownPos),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.width(56.dp),
-                )
-                Slider(
-                    value = shownPos.toFloat().coerceIn(0f, maxDur.toFloat()),
-                    onValueChange = {
-                        isSeekingSlider = true
-                        sliderPos = it.toDouble()
-                    },
-                    onValueChangeFinished = {
-                        val target = sliderPos
-                        isSeekingSlider = false
-                        timePos = target
-                        if (mpvInitialized) {
-                            MPVLib.command(arrayOf("seek", target.toString(), "absolute"))
-                        }
-                    },
-                    valueRange = 0f..maxDur.toFloat(),
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color(0xFF3B3B47),
-                    ),
-                )
-                Text(
-                    text = formatTime(duration),
-                    color = Color(0xFFB9BCC8),
-                    style = MaterialTheme.typography.labelMedium,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.width(56.dp),
-                )
-            }
+            PlayerSeekBar(
+                timePosProvider = { timePos },
+                duration = duration,
+                isSeeking = isSeekingSlider,
+                sliderPos = sliderPos,
+                onValueChange = {
+                    isSeekingSlider = true
+                    sliderPos = it
+                },
+                onValueChangeFinished = {
+                    val target = sliderPos
+                    isSeekingSlider = false
+                    timePos = target
+                    runtimeRefs.latestExactTimePos = target
+                    if (mpvInitialized) {
+                        MPVLib.command(arrayOf("seek", target.toString(), "absolute"))
+                    }
+                },
+            )
 
-            Row(
+            Box(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Left: playback speed (Android bottom-left control).
-                Box {
+                Box(modifier = Modifier.align(Alignment.CenterStart)) {
                     TextButton(
                         onClick = { speedMenuOpen = true },
                         enabled = mpvInitialized,
@@ -1343,9 +1959,9 @@ fun DesktopPlayerScreen(
                     }
                 }
 
-                // Center transport: previous, -10s, play/pause, +10s, next.
+                // True-centered transport: previous, -10s, play/pause, +10s, next.
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1412,7 +2028,10 @@ fun DesktopPlayerScreen(
                 }
 
                 // Right: episodes, audio, subtitles, mute + volume.
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (episodeList.isNotEmpty()) {
                         PlayerIconButton(
                             icon = Icons.AutoMirrored.Filled.List,
@@ -1471,9 +2090,9 @@ fun DesktopPlayerScreen(
     }
 
     if (showEpisodesDialog) {
-        AlertDialog(
+        PlayerOverlayDialog(
+            title = "Episodes",
             onDismissRequest = { showEpisodesDialog = false },
-            title = { Text("Episodes") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1521,9 +2140,9 @@ fun DesktopPlayerScreen(
     }
 
     if (showSubtitleDialog) {
-        AlertDialog(
+        PlayerOverlayDialog(
+            title = "Subtitles",
             onDismissRequest = { showSubtitleDialog = false },
-            title = { Text("Subtitles") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1558,6 +2177,57 @@ fun DesktopPlayerScreen(
                                 showSubtitleDialog = false
                             },
                         )
+                    }
+                    if (subTracks.size > 1) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = "Secondary subtitle",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                        DialogChoiceRow(
+                            label = "None",
+                            selected = activeSecondarySid == -1,
+                            onClick = {
+                                mpvView.secondarySid = -1
+                                activeSecondarySid = -1
+                                refreshTracks()
+                            },
+                        )
+                        subTracks.filter { it.id != activeSid }.forEach { track ->
+                            DialogChoiceRow(
+                                label = track.label,
+                                selected = track.id == activeSecondarySid,
+                                onClick = {
+                                    mpvView.secondarySid = track.id
+                                    activeSecondarySid = track.id
+                                    refreshTracks()
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    DialogActionRow(
+                        icon = Icons.Default.FormatListBulleted,
+                        label = "Subtitle overview",
+                    ) {
+                        showSubtitleDialog = false
+                        activePanel = Panels.SubtitleSideList
+                    }
+                    DialogActionRow(
+                        icon = Icons.Default.Settings,
+                        label = "Subtitle appearance & size…",
+                    ) {
+                        showSubtitleDialog = false
+                        activePanel = Panels.SubtitleSettings
+                    }
+                    DialogActionRow(
+                        icon = Icons.Default.Timer,
+                        label = "Subtitle delay & speed…",
+                    ) {
+                        showSubtitleDialog = false
+                        activePanel = Panels.SubtitleDelay
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     DialogActionRow(
@@ -1596,9 +2266,9 @@ fun DesktopPlayerScreen(
     }
 
     if (showAudioDialog) {
-        AlertDialog(
+        PlayerOverlayDialog(
+            title = "Audio",
             onDismissRequest = { showAudioDialog = false },
-            title = { Text("Audio") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1618,6 +2288,14 @@ fun DesktopPlayerScreen(
                             },
                         )
                     }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    DialogActionRow(
+                        icon = Icons.Default.Timer,
+                        label = "Audio delay…",
+                    ) {
+                        showAudioDialog = false
+                        activePanel = Panels.AudioDelay
+                    }
                 }
             },
             confirmButton = {
@@ -1628,12 +2306,12 @@ fun DesktopPlayerScreen(
 
     if (jimakuDialogOpen) {
         val storedKey = subtitlePreferences.jimakuApiKey().get().trim()
-        AlertDialog(
+        PlayerOverlayDialog(
+            title = "Jimaku subtitles",
             onDismissRequest = {
                 jimakuDialogOpen = false
                 jimakuState = JimakuUiState.Idle
             },
-            title = { Text("Jimaku subtitles") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1782,45 +2460,399 @@ fun DesktopPlayerScreen(
         )
     }
 
+    if (activePanel != Panels.None) {
+        DesktopPlayerPanels(
+            panelShown = activePanel,
+            subtitleCues = subtitleCues,
+            activeSubtitleCueIndices = activeSubtitleCueIndices,
+            activeSubtitleCueIndex = activeSubtitleCueIndex,
+            nearestSubtitleCueIndex = nearestSubtitleCueIndex,
+            subtitleListTrack = subtitleListTrack,
+            hasSecondarySubtitle = activeSecondarySid != -1,
+            subtitleListEmptyReason = subtitleListEmptyReason,
+            subtitleListTiming = subtitleListTiming,
+            onSelectSubtitleListTrack = { track ->
+                subtitleListTrack = track
+                refreshSubtitleCues()
+            },
+            onSelectSubtitleCue = { cueIndex -> selectSubtitleCue(cueIndex) },
+            onLookupSubtitleCueWord = { req -> openSubtitleLookup(req) },
+            onDismissRequest = { activePanel = Panels.None },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    // Keep OcrLookupPopup mounted (matching Android's PlayerSubtitleLookupPopup) so dictionaries
+    // warm up as soon as the player opens and the first subtitle click pops up instantly.
+    val activeProfile = remember(anime?.id, anime?.source, currentSourceLang) {
+        dictionaryPreferences.profileResolver.resolve(
+            animeId = anime?.id ?: 0L,
+            sourceId = anime?.source ?: 0L,
+            sourceLang = currentSourceLang,
+        )
+    }
+    LaunchedEffect(activeProfile) {
+        DictionaryNativeWarmup.warm(context)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+            }
+        }
+    }
     val lookup = lookupRequest
-    if (lookup != null) {
-        val activeProfile = remember(anime?.id, anime?.source, currentSourceLang) {
-            dictionaryPreferences.profileResolver.resolve(
-                animeId = anime?.id ?: 0L,
-                sourceId = anime?.source ?: 0L,
-                sourceLang = currentSourceLang,
+    OcrLookupPopup(
+        visible = lookup != null,
+        lookupString = lookup?.lookupString.orEmpty(),
+        fullText = lookup?.fullText.orEmpty(),
+        charOffset = lookup?.charOffset ?: 0,
+        onDismiss = { closeSubtitleLookup() },
+        repository = dictionaryRepository,
+        anchorX = lookup?.anchorX ?: 0f,
+        anchorY = lookup?.anchorY ?: 0f,
+        anchorWidth = lookup?.anchorWidth ?: 0f,
+        anchorHeight = lookup?.anchorHeight ?: 0f,
+        isVertical = false,
+        activeProfile = activeProfile,
+        type = "anime",
+        mediaInfo = remember(anime?.title, currentEpisode?.name) {
+            chimahon.MediaInfo(
+                mangaTitle = anime?.title.orEmpty(),
+                chapterName = currentEpisode?.name.orEmpty(),
+            )
+        },
+        onRequestScreenshot = { captureScreenshotForAnki() },
+        onRequestSentenceAudio = {
+            captureSentenceAudioForAnki(lookup?.cueStartSeconds, lookup?.cueEndSeconds)
+        },
+        onTermMatched = { count, offset ->
+            lookupRequest = lookupRequest?.copy(
+                matchedCharCount = count,
+                matchOffset = offset,
+            )
+        },
+        onContentReadyChange = { ready ->
+            if (ready && !useGlRender) {
+                runtimeRefs.swingHostWindow?.let { w -> SwingUtilities.invokeLater { requestSkiaRedraw(w) } }
+            }
+        },
+        dismissOnOutsideTap = false,
+        usePopup = false,
+        // Consume taps inside the popup surface so they never fall through to MpvVideoCanvas underneath.
+        modifier = Modifier.pointerInput(Unit) { detectTapGestures {} },
+        titleId = anime?.id?.toString(),
+    )
+    }
+}
+
+@Composable
+private fun DesktopPlayerPanels(
+    panelShown: Panels,
+    subtitleCues: ImmutableList<SubtitleCue>,
+    activeSubtitleCueIndices: ImmutableSet<Int>,
+    activeSubtitleCueIndex: Int?,
+    nearestSubtitleCueIndex: Int?,
+    subtitleListTrack: SubtitleListTrack,
+    hasSecondarySubtitle: Boolean,
+    subtitleListEmptyReason: SubtitleListEmptyReason,
+    subtitleListTiming: SubtitleListTiming,
+    onSelectSubtitleListTrack: (SubtitleListTrack) -> Unit,
+    onSelectSubtitleCue: (Int) -> Unit,
+    onLookupSubtitleCueWord: (SubtitleLookupRequest) -> Unit,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (panelShown) {
+        Panels.None -> Unit
+        Panels.SubtitleSideList -> {
+            SubtitleListPanel(
+                cues = subtitleCues,
+                activeCueIndices = activeSubtitleCueIndices,
+                activeCueIndex = activeSubtitleCueIndex,
+                nearestCueIndex = nearestSubtitleCueIndex,
+                selectedTrack = subtitleListTrack,
+                hasSecondaryTrack = hasSecondarySubtitle,
+                emptyReason = subtitleListEmptyReason,
+                timing = subtitleListTiming,
+                onSelectTrack = onSelectSubtitleListTrack,
+                onSelectCue = onSelectSubtitleCue,
+                onLookupWord = onLookupSubtitleCueWord,
+                onDismissRequest = onDismissRequest,
+                forceSidePanel = true,
+                panelAlignment = Alignment.CenterStart,
+                modifier = modifier.padding(top = 56.dp, bottom = 104.dp),
             )
         }
-        LaunchedEffect(activeProfile) {
-            DictionaryNativeWarmup.warm(context)
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+        Panels.SubtitleSettings -> {
+            Box(
+                modifier = modifier.padding(top = 64.dp, end = 20.dp, bottom = 108.dp),
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .width(CARDS_MAX_WIDTH)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xE6181A22))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Subtitle settings",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                        IconButton(onClick = onDismissRequest) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                    SubtitleSettingsTypographyCard()
+                    SubtitleSettingsColorsCard()
+                    SubtitlesMiscellaneousCard()
                 }
             }
         }
-        OcrLookupPopup(
-            visible = true,
-            lookupString = lookup.lookupString,
-            fullText = lookup.fullText,
-            charOffset = lookup.charOffset,
-            onDismiss = { closeSubtitleLookup() },
-            repository = dictionaryRepository,
-            anchorX = lookup.anchorX,
-            anchorY = lookup.anchorY,
-            anchorWidth = lookup.anchorWidth,
-            anchorHeight = lookup.anchorHeight,
-            isVertical = false,
-            activeProfile = activeProfile,
-            type = "anime",
-            mediaInfo = chimahon.MediaInfo(
-                mangaTitle = anime?.title.orEmpty(),
-                chapterName = currentEpisode?.name.orEmpty(),
+        Panels.SubtitleDelay -> {
+            val subtitlePreferences = remember { Injekt.get<SubtitlePreferences>() }
+            var affectedSubtitle by remember { mutableStateOf(SubtitleDelayType.Primary) }
+            var delayMs by remember {
+                mutableIntStateOf(((MPVLib.getPropertyDouble("sub-delay") ?: 0.0) * 1000.0).toInt())
+            }
+            var secondaryDelayMs by remember {
+                mutableIntStateOf(((MPVLib.getPropertyDouble("secondary-sub-delay") ?: 0.0) * 1000.0).toInt())
+            }
+            var subSpeed by remember {
+                mutableStateOf((MPVLib.getPropertyDouble("sub-speed") ?: 1.0).toFloat())
+            }
+            LaunchedEffect(subSpeed) {
+                if (subSpeed in 0.1f..10f) MPVLib.setPropertyDouble("sub-speed", subSpeed.toDouble())
+            }
+            LaunchedEffect(delayMs, secondaryDelayMs, affectedSubtitle) {
+                val sec = (if (affectedSubtitle == SubtitleDelayType.Secondary) secondaryDelayMs else delayMs) / 1000.0
+                when (affectedSubtitle) {
+                    SubtitleDelayType.Primary -> MPVLib.setPropertyDouble("sub-delay", sec)
+                    SubtitleDelayType.Secondary -> MPVLib.setPropertyDouble("secondary-sub-delay", sec)
+                    SubtitleDelayType.Both -> {
+                        MPVLib.setPropertyDouble("sub-delay", sec)
+                        MPVLib.setPropertyDouble("secondary-sub-delay", sec)
+                    }
+                }
+            }
+            Box(
+                modifier = modifier.padding(top = 64.dp, end = 20.dp, bottom = 108.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                SubtitleDelayCard(
+                    delay = if (affectedSubtitle == SubtitleDelayType.Secondary) secondaryDelayMs else delayMs,
+                    onDelayChange = { next ->
+                        if (affectedSubtitle == SubtitleDelayType.Secondary) secondaryDelayMs = next else delayMs = next
+                    },
+                    speed = subSpeed,
+                    onSpeedChange = { subSpeed = it },
+                    affectedSubtitle = affectedSubtitle,
+                    onTypeChange = { affectedSubtitle = it },
+                    onApply = {
+                        when (affectedSubtitle) {
+                            SubtitleDelayType.Primary -> {
+                                subtitlePreferences.subtitlesDelay().set(delayMs)
+                                subtitlePreferences.subtitlesSpeed().set(subSpeed)
+                            }
+                            SubtitleDelayType.Secondary -> {
+                                subtitlePreferences.subtitlesSecondaryDelay().set(secondaryDelayMs)
+                            }
+                            SubtitleDelayType.Both -> {
+                                subtitlePreferences.subtitlesDelay().set(delayMs)
+                                subtitlePreferences.subtitlesSecondaryDelay().set(delayMs)
+                            }
+                        }
+                    },
+                    onReset = {
+                        when (affectedSubtitle) {
+                            SubtitleDelayType.Primary -> {
+                                delayMs = 0
+                                subSpeed = 1f
+                            }
+                            SubtitleDelayType.Secondary -> secondaryDelayMs = 0
+                            SubtitleDelayType.Both -> {
+                                delayMs = 0
+                                secondaryDelayMs = 0
+                            }
+                        }
+                    },
+                    onClose = onDismissRequest,
+                )
+            }
+        }
+        Panels.AudioDelay -> {
+            val audioPreferences = remember { Injekt.get<AudioPreferences>() }
+            var delayMs by remember {
+                mutableIntStateOf(((MPVLib.getPropertyDouble("audio-delay") ?: 0.0) * 1000.0).toInt())
+            }
+            LaunchedEffect(delayMs) {
+                MPVLib.setPropertyDouble("audio-delay", delayMs / 1000.0)
+            }
+            Box(
+                modifier = modifier.padding(top = 64.dp, end = 20.dp, bottom = 108.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                DelayCard(
+                    delay = delayMs,
+                    onDelayChange = { delayMs = it },
+                    onApply = { audioPreferences.audioDelay().set(delayMs) },
+                    onReset = { delayMs = 0 },
+                    title = { AudioDelayCardTitle(onClose = onDismissRequest) },
+                    delayType = DelayType.Audio,
+                )
+            }
+        }
+        Panels.VideoFilters -> {
+            Box(
+                modifier = modifier.padding(top = 64.dp, end = 20.dp, bottom = 108.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                FiltersCard(onClose = onDismissRequest)
+            }
+        }
+        Panels.SubtitleRegex -> Unit
+    }
+}
+
+@Composable
+private fun PlayerSeekBar(
+    timePosProvider: () -> Double,
+    duration: Double,
+    isSeeking: Boolean,
+    sliderPos: Double,
+    onValueChange: (Double) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    val shownPos = if (isSeeking) sliderPos else timePosProvider()
+    val maxDur = duration.coerceAtLeast(1.0)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatTime(shownPos),
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.width(56.dp),
+        )
+        Slider(
+            value = shownPos.toFloat().coerceIn(0f, maxDur.toFloat()),
+            onValueChange = { onValueChange(it.toDouble()) },
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = 0f..maxDur.toFloat(),
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = Color(0xFF3B3B47),
             ),
-            usePopup = false,
-            titleId = anime?.id?.toString(),
+        )
+        Text(
+            text = formatTime(duration),
+            color = Color(0xFFB9BCC8),
+            style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(56.dp),
         )
     }
+}
+
+@Composable
+private fun PlayerOverlayDialog(
+    title: String,
+    onDismissRequest: () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismissRequest,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 340.dp, max = 520.dp)
+                .padding(24.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF1E2028))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(20.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
+            )
+            Spacer(Modifier.height(14.dp))
+            text()
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                confirmButton()
+            }
+        }
+    }
+}
+
+private fun syncDesktopDisplayMetrics(context: android.content.Context, w: Int, h: Int) {
+    if (w <= 0 || h <= 0) return
+    val sync: (android.content.res.Resources) -> Unit = { res ->
+        val m = res.displayMetrics
+        if (m.widthPixels != w || m.heightPixels != h) {
+            m.widthPixels = w
+            m.heightPixels = h
+            res.configuration.apply {
+                orientation = if (w > h) {
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                } else {
+                    android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+                screenWidthDp = (w / m.density).toInt()
+                screenHeightDp = (h / m.density).toInt()
+                smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
+            }
+        }
+    }
+    runCatching {
+        context.resources?.let(sync)
+        sync(android.content.res.Resources.getSystem())
+    }
+}
+
+private fun requestSkiaRedraw(root: java.awt.Container) {
+    val queue = ArrayDeque<java.awt.Component>()
+    queue.add(root)
+    while (queue.isNotEmpty()) {
+        val c = queue.removeFirst()
+        if (c is org.jetbrains.skiko.SkiaLayer) {
+            c.needRender()
+        }
+        if (c is java.awt.Container) {
+            for (child in c.components) queue.add(child)
+        }
+    }
+    root.repaint()
 }
 
 private fun formatTime(seconds: Double): String {

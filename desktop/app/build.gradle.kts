@@ -896,6 +896,7 @@ val buildNativeLibs by tasks.registering {
             buildDir.resolve("dictionary-renderer-core/${libPrefix}dictionary_core$libExt"),
             buildDir.resolve("${libPrefix}word_audio_jni$libExt"),
             buildDir.resolve("${libPrefix}chimahon_screenai_jni$libExt"),
+            buildDir.resolve("${libPrefix}mpv_render_jni$libExt"),
         )
         val stripExe = findExecutable("strip")
         for (lib in builtLibs) {

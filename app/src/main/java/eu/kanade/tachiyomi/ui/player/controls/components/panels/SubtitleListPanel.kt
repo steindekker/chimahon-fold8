@@ -104,12 +104,14 @@ fun SubtitleListPanel(
     onSelectCue: (Int) -> Unit,
     onLookupWord: (SubtitleLookupRequest) -> Unit,
     onDismissRequest: () -> Unit,
+    forceSidePanel: Boolean = false,
+    panelAlignment: Alignment? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onDismissRequest)
 
     val configuration = LocalConfiguration.current
-    val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+    val isPortrait = !forceSidePanel && configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     val panelModifier = if (isPortrait) {
         val height = (configuration.screenHeightDp.dp * 0.44f)
@@ -146,7 +148,9 @@ fun SubtitleListPanel(
             onSelectCue = onSelectCue,
             onLookupWord = onLookupWord,
             onClose = onDismissRequest,
-            modifier = panelModifier.align(if (isPortrait) Alignment.BottomCenter else Alignment.CenterEnd),
+            modifier = panelModifier.align(
+                panelAlignment ?: if (isPortrait) Alignment.BottomCenter else Alignment.CenterEnd,
+            ),
         )
     }
 }

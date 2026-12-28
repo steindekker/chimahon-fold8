@@ -127,6 +127,8 @@ fun main(args: Array<String>) {
     val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
     if (!dictPrefs.popupWidth().isSet()) dictPrefs.popupWidth().set(400)
     if (!dictPrefs.popupHeight().isSet()) dictPrefs.popupHeight().set(420)
+    val subPrefs = Injekt.get<eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences>()
+    if (!subPrefs.subtitleFontSize().isSet()) subPrefs.subtitleFontSize().set(24)
     val readerPrefs = Injekt.get<eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences>()
     if (!readerPrefs.desktopCursorPanMode().isSet()) readerPrefs.desktopCursorPanMode().set(true)
     if (favoriteMangaId != null) {
@@ -203,12 +205,39 @@ fun main(args: Array<String>) {
             }
             CompositionLocalProvider(LocalDensity provides effectiveDensity) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-            val liveConfig = remember(maxWidth, maxHeight, effectiveDensity.density) {
+            val liveConfig = remember(maxWidth, maxHeight, effectiveDensity) {
+                val pxW = kotlin.math.round(maxWidth.value * effectiveDensity.density).toInt().coerceAtLeast(1)
+                val pxH = kotlin.math.round(maxHeight.value * effectiveDensity.density).toInt().coerceAtLeast(1)
+                val dpi = kotlin.math.round(160f * effectiveDensity.density).toInt()
+                val syncRes: (android.content.res.Resources) -> Unit = { res ->
+                    res.displayMetrics.apply {
+                        widthPixels = pxW
+                        heightPixels = pxH
+                        density = effectiveDensity.density
+                        scaledDensity = effectiveDensity.density * effectiveDensity.fontScale
+                        densityDpi = dpi
+                        xdpi = dpi.toFloat()
+                        ydpi = dpi.toFloat()
+                    }
+                    res.configuration.apply {
+                        screenWidthDp = maxWidth.value.toInt().coerceAtLeast(1)
+                        screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
+                        smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
+                        densityDpi = dpi
+                        orientation = if (maxWidth > maxHeight) {
+                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        } else {
+                            android.content.res.Configuration.ORIENTATION_PORTRAIT
+                        }
+                    }
+                }
+                syncRes(app.resources)
+                syncRes(android.content.res.Resources.getSystem())
                 android.content.res.Configuration().apply {
                     screenWidthDp = maxWidth.value.toInt().coerceAtLeast(1)
                     screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
                     smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-                    densityDpi = kotlin.math.round(160f * effectiveDensity.density).toInt()
+                    densityDpi = dpi
                     orientation = if (maxWidth > maxHeight) {
                         android.content.res.Configuration.ORIENTATION_LANDSCAPE
                     } else {
