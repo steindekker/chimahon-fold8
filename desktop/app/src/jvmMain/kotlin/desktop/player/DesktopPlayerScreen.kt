@@ -1151,6 +1151,68 @@ fun DesktopPlayerScreen(
             }
         }
 
+    suspend fun captureAnimatedVideoForAnki(startSeconds: Double?, endSeconds: Double?): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (!mpvInitialized) return@withContext null
+            val inputPath = MPVLib.getPropertyString("path")?.takeIf { it.isNotBlank() }
+                ?: currentPlayback?.url?.takeIf { it.isNotBlank() }
+                ?: return@withContext null
+            val rawStart = startSeconds
+                ?: MPVLib.getPropertyDouble("sub-start")
+                ?: (runtimeRefs.latestExactTimePos - 2.0).coerceAtLeast(0.0)
+            val rawEnd = endSeconds
+                ?: MPVLib.getPropertyDouble("sub-end")
+                ?: (rawStart + 4.0)
+            if (!rawStart.isFinite() || !rawEnd.isFinite() || rawEnd <= rawStart) return@withContext null
+            val start = rawStart.coerceAtLeast(0.0)
+            val durationSec = (rawEnd - start).coerceIn(0.25, 10.0)
+
+            val outFile = File(context.cacheDir, "desktop_anki_scene_${System.nanoTime()}.avif")
+            runCatching {
+                val headers = currentPlayback?.headers.orEmpty()
+                val cmd = buildList {
+                    add("ffmpeg")
+                    add("-nostdin")
+                    add("-hide_banner")
+                    add("-loglevel"); add("error")
+                    if (inputPath.startsWith("http", ignoreCase = true) && headers.isNotEmpty()) {
+                        add("-headers")
+                        add(headers.joinToString("") { (k, v) -> "$k: $v\r\n" })
+                    }
+                    add("-ss"); add("%.3f".format(java.util.Locale.ROOT, start))
+                    add("-t"); add("%.3f".format(java.util.Locale.ROOT, durationSec))
+                    add("-i"); add(inputPath)
+                    add("-an"); add("-sn"); add("-dn")
+                    add("-map"); add("0:v:0")
+                    add("-vf")
+                    add(
+                        "scale=w=640:h=640:force_original_aspect_ratio=decrease," +
+                            "crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=8,format=yuv420p",
+                    )
+                    add("-frames:v"); add("80")
+                    add("-c:v"); add("libsvtav1")
+                    add("-preset"); add("8")
+                    add("-crf"); add("35")
+                    add("-strict"); add("-2")
+                    add("-f"); add("avif")
+                    add("-y"); add(outFile.absolutePath)
+                }
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val finished = proc.waitFor(25, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    return@runCatching null
+                }
+                if (proc.exitValue() == 0 && outFile.isFile && outFile.length() > 0L) {
+                    outFile.readBytes()
+                } else {
+                    null
+                }
+            }.getOrNull().also {
+                runCatching { outFile.delete() }
+            }
+        }
+
     fun pauseForSubtitleLookup() {
         if (!mpvInitialized) return
         if (lookupRequest == null) {
@@ -2790,6 +2852,9 @@ fun DesktopPlayerScreen(
             )
         },
         onRequestScreenshot = { captureScreenshotForAnki() },
+        onRequestAnimatedScene = {
+            captureAnimatedVideoForAnki(lookup?.cueStartSeconds, lookup?.cueEndSeconds)
+        },
         onRequestSentenceAudio = {
             captureSentenceAudioForAnki(lookup?.cueStartSeconds, lookup?.cueEndSeconds)
         },
