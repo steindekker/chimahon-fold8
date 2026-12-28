@@ -95,6 +95,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1807,11 +1809,19 @@ fun DesktopPlayerScreen(
     }
 
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    val blankPointerIcon = remember {
+        val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        PointerIcon(
+            java.awt.Toolkit.getDefaultToolkit().createCustomCursor(img, java.awt.Point(0, 0), "blank_player_cursor"),
+        )
+    }
+    val hideCursor = useGlRender && !controlsVisible && !hasOverlay
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerHoverIcon(if (hideCursor) blankPointerIcon else PointerIcon.Default)
             .onGloballyPositioned { coords ->
                 rootWindowSize = coords.size
                 syncDesktopDisplayMetrics(context, coords.size.width, coords.size.height)
