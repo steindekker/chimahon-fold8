@@ -521,6 +521,18 @@ fun DesktopPlayerScreen(
     val subtitleJson = remember { Json { ignoreUnknownKeys = true } }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var osdMessage by remember { mutableStateOf<String?>(null) }
+    var osdTick by remember { mutableIntStateOf(0) }
+    fun showOsd(msg: String) {
+        osdMessage = msg
+        osdTick++
+    }
+    LaunchedEffect(osdTick) {
+        if (osdMessage != null) {
+            kotlinx.coroutines.delay(1400L)
+            osdMessage = null
+        }
+    }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showEpisodesDialog by remember { mutableStateOf(false) }
@@ -750,6 +762,42 @@ fun DesktopPlayerScreen(
         MPVLib.command(arrayOf("seek", deltaSeconds.toString(), "relative"))
     }
 
+    fun adjustSpeed(delta: Double) {
+        if (!mpvInitialized) return
+        val next = (kotlin.math.round((speed + delta) * 100.0) / 100.0).coerceIn(0.25, 4.0)
+        speed = next
+        MPVLib.setPropertyDouble("speed", next)
+        showOsd("Speed: ${trimSpeed(next)}x")
+    }
+
+    fun resetSpeed() {
+        if (!mpvInitialized) return
+        speed = 1.0
+        MPVLib.setPropertyDouble("speed", 1.0)
+        showOsd("Speed: 1x")
+    }
+
+    fun adjustSubDelay(deltaSec: Double) {
+        if (!mpvInitialized) return
+        val cur = MPVLib.getPropertyDouble("sub-delay") ?: 0.0
+        val next = kotlin.math.round((cur + deltaSec) * 100.0) / 100.0
+        MPVLib.setPropertyDouble("sub-delay", next)
+        showOsd("Sub delay: %+.2fs".format(java.util.Locale.ROOT, next))
+    }
+
+    fun cycleSubtitleTrack(forward: Boolean) {
+        if (!mpvInitialized) return
+        val subIds = listOf(-1) + tracks.filter { it.type == "sub" }.map { it.id }
+        if (subIds.size <= 1) return
+        val idx = subIds.indexOf(activeSid).coerceAtLeast(0)
+        val nextId = subIds[(idx + (if (forward) 1 else -1) + subIds.size) % subIds.size]
+        mpvView.sid = nextId
+        activeSid = nextId
+        refreshTracks()
+        val label = tracks.firstOrNull { it.type == "sub" && it.id == nextId }?.label ?: "Off"
+        showOsd("Subtitles: $label")
+    }
+
     fun adjustVolume(delta: Int) {
         if (!mpvInitialized) return
         val next = (volume + delta).coerceIn(0, 150)
@@ -757,6 +805,7 @@ fun DesktopPlayerScreen(
         isMuted = false
         MPVLib.setPropertyBoolean("mute", false)
         MPVLib.setPropertyInt("volume", next)
+        showOsd("Volume: $next%")
     }
 
     fun toggleMute() {
@@ -764,6 +813,7 @@ fun DesktopPlayerScreen(
         val next = !isMuted
         isMuted = next
         MPVLib.setPropertyBoolean("mute", next)
+        showOsd(if (next) "Muted" else "Volume: $volume%")
     }
 
     fun togglePause() {
@@ -778,7 +828,9 @@ fun DesktopPlayerScreen(
             MPVLib.setPropertyBoolean("pause", false)
             return
         }
-        val next = !isPaused
+        val currentPaused = MPVLib.getPropertyBoolean("pause") ?: isPaused
+        val next = !currentPaused
+        isPaused = next
         MPVLib.setPropertyBoolean("pause", next)
         if (next) persistProgress()
     }
@@ -1433,52 +1485,124 @@ fun DesktopPlayerScreen(
         }
     }
 
-    // Keyboard shortcuts while player is active.
+    // Keyboard shortcuts while player is active (mpv-style QoL bindings).
     DisposableEffect(mpvInitialized) {
         val prev = DesktopReaderInput.keyHandler
         DesktopReaderInput.keyHandler = { key ->
-            when (key) {
-                Key.Spacebar -> { togglePause(); true }
-                Key.DirectionLeft -> {
-                    if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "-1"))
-                    true
-                }
-                Key.DirectionRight -> {
-                    if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "1"))
-                    true
-                }
-                Key.A -> { seekBy(-5.0); true }
-                Key.D -> { seekBy(5.0); true }
-                Key.DirectionUp -> {
-                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", true)
-                    true
-                }
-                Key.DirectionDown -> {
-                    if (mpvInitialized) MPVLib.setPropertyBoolean("sub-visibility", false)
-                    true
-                }
-                Key.M -> { toggleMute(); true }
-                Key.L -> {
-                    activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
-                    true
-                }
-                Key.S -> { showSubtitleDialog = !showSubtitleDialog; true }
-                Key.T -> { if (tracks.any { it.type == "audio" }) showAudioDialog = !showAudioDialog; true }
-                Key.V -> {
-                    activePanel = if (activePanel == Panels.VideoFilters) Panels.None else Panels.VideoFilters
-                    true
-                }
-                Key.F, Key.F11 -> { onToggleFullscreen(); true }
-                Key.Escape -> {
-                    when {
-                        lookupRequest != null -> closeSubtitleLookup()
-                        activePanel != Panels.None -> activePanel = Panels.None
-                        isFullscreen -> onToggleFullscreen()
-                        else -> exitPlayer()
+            if (jimakuDialogOpen) {
+                false
+            } else {
+                val shift = desktop.input.DesktopKeyRouting.isShiftDown
+                when (key) {
+                    Key.Spacebar, Key.P -> { togglePause(); true }
+                    Key.DirectionLeft -> {
+                        if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "-1"))
+                        true
                     }
-                    true
+                    Key.DirectionRight -> {
+                        if (mpvInitialized) MPVLib.command(arrayOf("sub-seek", "1"))
+                        true
+                    }
+                    Key.A -> { seekBy(if (shift) -30.0 else -5.0); true }
+                    Key.D -> { seekBy(if (shift) 30.0 else 5.0); true }
+                    Key.DirectionUp -> {
+                        if (mpvInitialized) {
+                            MPVLib.setPropertyBoolean("sub-visibility", true)
+                            showOsd("Subtitles: Shown")
+                        }
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        if (mpvInitialized) {
+                            MPVLib.setPropertyBoolean("sub-visibility", false)
+                            showOsd("Subtitles: Hidden")
+                        }
+                        true
+                    }
+                    // [ and ] map to VolumeDown / VolumeUp in DesktopKeyRouting: mpv speed control
+                    Key.VolumeDown -> {
+                        if (shift) adjustSpeed(-(speed / 2.0)) else adjustSpeed(-0.1)
+                        true
+                    }
+                    Key.VolumeUp -> {
+                        if (shift) adjustSpeed(speed) else adjustSpeed(0.1)
+                        true
+                    }
+                    Key.Backspace -> { resetSpeed(); true }
+                    Key.Comma -> {
+                        if (mpvInitialized) MPVLib.command(arrayOf("frame-back-step"))
+                        true
+                    }
+                    Key.Period -> {
+                        if (mpvInitialized) MPVLib.command(arrayOf("frame-step"))
+                        true
+                    }
+                    Key.Nine, Key.Minus -> { adjustVolume(-5); true }
+                    Key.Zero, Key.Plus -> { adjustVolume(5); true }
+                    Key.M -> { toggleMute(); true }
+                    Key.Z -> {
+                        if (shift) {
+                            if (mpvInitialized) {
+                                MPVLib.setPropertyDouble("sub-delay", 0.0)
+                                showOsd("Sub delay: 0.00s")
+                            }
+                        } else {
+                            adjustSubDelay(-0.1)
+                        }
+                        true
+                    }
+                    Key.X -> { adjustSubDelay(0.1); true }
+                    Key.J -> { cycleSubtitleTrack(!shift); true }
+                    Key.L -> {
+                        activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
+                        true
+                    }
+                    Key.S -> {
+                        if (shift && mpvInitialized) {
+                            MPVLib.command(arrayOf("screenshot"))
+                            showOsd("Screenshot saved")
+                        } else {
+                            showSubtitleDialog = !showSubtitleDialog
+                        }
+                        true
+                    }
+                    Key.T -> { if (tracks.any { it.type == "audio" }) showAudioDialog = !showAudioDialog; true }
+                    Key.V -> {
+                        activePanel = if (activePanel == Panels.VideoFilters) Panels.None else Panels.VideoFilters
+                        true
+                    }
+                    Key.PageUp -> {
+                        val idx = episodeList.indexOfFirst { it.id == activeEpisodeId }
+                        if (idx > 0) {
+                            persistProgress()
+                            activeEpisodeId = episodeList[idx - 1].id
+                        }
+                        true
+                    }
+                    Key.PageDown -> {
+                        val idx = episodeList.indexOfFirst { it.id == activeEpisodeId }
+                        if (idx in 0 until episodeList.lastIndex) {
+                            persistProgress()
+                            activeEpisodeId = episodeList[idx + 1].id
+                        }
+                        true
+                    }
+                    Key.MoveHome -> {
+                        if (mpvInitialized) MPVLib.command(arrayOf("seek", "0", "absolute"))
+                        true
+                    }
+                    Key.F, Key.F11 -> { onToggleFullscreen(); true }
+                    Key.Escape -> {
+                        when {
+                            lookupRequest != null -> closeSubtitleLookup()
+                            activePanel != Panels.None -> activePanel = Panels.None
+                            isFullscreen -> onToggleFullscreen()
+                            else -> exitPlayer()
+                        }
+                        true
+                    }
+                    else -> false
                 }
-                else -> false
             }
         }
         onDispose {
@@ -2184,6 +2308,27 @@ fun DesktopPlayerScreen(
                 bottomBarContent(Modifier.background(Color(0xFF111218)))
             }
         }
+
+    // Lightweight mpv-style OSD pill for speed / volume / sub-delay / track feedback.
+    AnimatedVisibility(
+        visible = osdMessage != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(start = 20.dp, top = 64.dp),
+    ) {
+        Text(
+            text = osdMessage.orEmpty(),
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black.copy(alpha = 0.65f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
 
     if (showEpisodesDialog) {
         PlayerOverlayDialog(

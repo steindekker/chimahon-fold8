@@ -27,6 +27,8 @@ object DesktopReaderInput {
  */
 object DesktopKeyRouting {
     private var dispatcher: KeyEventDispatcher? = null
+    @Volatile
+    private var lastConsumedKeyCode: Int = AwtKeyEvent.VK_UNDEFINED
 
     @Volatile
     var isShiftDown: Boolean = false
@@ -44,7 +46,14 @@ object DesktopKeyRouting {
             isCtrlDown = event.isControlDown
             DesktopInputState.isShiftHeld = event.isShiftDown
             DesktopInputState.isCtrlHeld = event.isControlDown
-            if (event.id != AwtKeyEvent.KEY_PRESSED) {
+            if (event.id == AwtKeyEvent.KEY_RELEASED) {
+                if (lastConsumedKeyCode != AwtKeyEvent.VK_UNDEFINED && event.keyCode == lastConsumedKeyCode) {
+                    lastConsumedKeyCode = AwtKeyEvent.VK_UNDEFINED
+                    true
+                } else {
+                    false
+                }
+            } else if (event.id != AwtKeyEvent.KEY_PRESSED) {
                 false
             } else {
                 val hasCommandMod = event.isControlDown || event.isAltDown || event.isMetaDown
@@ -55,13 +64,17 @@ object DesktopKeyRouting {
                     isCtrlDown = event.isControlDown,
                     isAltDown = event.isAltDown,
                 )
-                if (key == null) {
+                val consumed = if (key == null) {
                     false
                 } else if (key == Key.Escape && DesktopBackDispatcher.dispatch()) {
                     true
                 } else {
                     DesktopReaderInput.dispatch(key)
                 }
+                if (consumed) {
+                    lastConsumedKeyCode = event.keyCode
+                }
+                consumed
             }
         }
         dispatcher = d
@@ -114,6 +127,7 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_H -> if (!hasCommandMod) Key.H else null
         AwtKeyEvent.VK_J -> if (!hasCommandMod) Key.J else null
         AwtKeyEvent.VK_K -> if (!hasCommandMod) Key.K else null
+        AwtKeyEvent.VK_L -> if (!hasCommandMod) Key.L else null
         AwtKeyEvent.VK_M -> if (!hasCommandMod) Key.M else null
         AwtKeyEvent.VK_N -> if (!hasCommandMod) Key.N else null
         AwtKeyEvent.VK_O -> if (!hasCommandMod) Key.O else null
@@ -124,7 +138,12 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_U -> if (!hasCommandMod) Key.U else null
         AwtKeyEvent.VK_V -> if (!hasCommandMod) Key.V else null
         AwtKeyEvent.VK_W -> if (!hasCommandMod) Key.W else null
+        AwtKeyEvent.VK_X -> if (!hasCommandMod) Key.X else null
         AwtKeyEvent.VK_Z -> if (!hasCommandMod) Key.Z else null
+        AwtKeyEvent.VK_COMMA -> if (!hasCommandMod) Key.Comma else null
+        AwtKeyEvent.VK_PERIOD -> if (!hasCommandMod) Key.Period else null
+        AwtKeyEvent.VK_BACK_SPACE -> if (!hasCommandMod) Key.Backspace else null
+        AwtKeyEvent.VK_9, AwtKeyEvent.VK_NUMPAD9 -> if (!isAltDown) Key.Nine else null
         AwtKeyEvent.VK_SLASH -> when {
             hasCommandMod -> null
             isShiftDown -> Key.H // '?' opens shortcuts help
