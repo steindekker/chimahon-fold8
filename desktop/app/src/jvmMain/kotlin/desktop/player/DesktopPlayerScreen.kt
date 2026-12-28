@@ -1640,13 +1640,13 @@ fun DesktopPlayerScreen(
             controlsVisible = false
             return@LaunchedEffect
         }
-        if (isPaused || isSeekingSlider || hasMenuOverlay || isHoveringControls) {
+        if (isSeekingSlider || hasMenuOverlay || isHoveringControls) {
             controlsVisible = true
             return@LaunchedEffect
         }
         if (controlsVisible) {
-            kotlinx.coroutines.delay(2500L)
-            if (!isPaused && !isSeekingSlider && !hasMenuOverlay && !isHoveringControls) {
+            kotlinx.coroutines.delay(2200L)
+            if (!isSeekingSlider && !hasMenuOverlay && !isHoveringControls) {
                 controlsVisible = false
             }
         }
@@ -1824,7 +1824,7 @@ fun DesktopPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
                 ) {
                     PlayerSeekBar(
                         timePosProvider = { timePos },
@@ -1907,12 +1907,12 @@ fun DesktopPlayerScreen(
                             ) { seekBy(-10.0) }
                             Box(
                                 modifier = Modifier
-                                    .padding(horizontal = 10.dp)
-                                    .size(48.dp)
+                                    .padding(horizontal = 8.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (mpvInitialized) {
-                                            MaterialTheme.colorScheme.primary
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                         } else {
                                             Color(0xFF2A2B34)
                                         },
@@ -1928,7 +1928,7 @@ fun DesktopPlayerScreen(
                                     } else {
                                         Color(0xFF6B6D77)
                                     },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(24.dp),
                                 )
                             }
                             PlayerIconButton(
@@ -2054,9 +2054,7 @@ fun DesktopPlayerScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 topBarContent(
-                    controlsHoverModifier.background(
-                        Brush.verticalGradient(listOf(Color(0xCC0C0D10), Color.Transparent)),
-                    ),
+                    controlsHoverModifier.background(Color.Black.copy(alpha = 0.22f)),
                 )
             }
 
@@ -2067,9 +2065,7 @@ fun DesktopPlayerScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 bottomBarContent(
-                    controlsHoverModifier.background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6111218))),
-                    ),
+                    controlsHoverModifier.background(Color.Black.copy(alpha = 0.22f)),
                 )
             }
         } else {
