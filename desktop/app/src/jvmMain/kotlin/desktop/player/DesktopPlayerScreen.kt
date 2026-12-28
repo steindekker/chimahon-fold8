@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.AttributeSet
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -83,11 +86,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1617,139 +1623,408 @@ fun DesktopPlayerScreen(
     val audioTracks = remember(tracks) { tracks.filter { it.type == "audio" } }
     val subTracks = remember(tracks) { tracks.filter { it.type == "sub" } }
 
+    val hasMenuOverlay = showSubtitleDialog ||
+        showAudioDialog ||
+        showEpisodesDialog ||
+        jimakuDialogOpen ||
+        speedMenuOpen ||
+        activePanel != Panels.None
+    val hasOverlay = hasMenuOverlay || lookupRequest != null
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var isHoveringControls by remember { mutableStateOf(false) }
+    var controlsInteractionTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(controlsVisible, controlsInteractionTick, isPaused, isSeekingSlider, hasMenuOverlay, isHoveringControls, lookupRequest) {
+        if (lookupRequest != null) {
+            controlsVisible = false
+            return@LaunchedEffect
+        }
+        if (isPaused || isSeekingSlider || hasMenuOverlay || isHoveringControls) {
+            controlsVisible = true
+            return@LaunchedEffect
+        }
+        if (controlsVisible) {
+            kotlinx.coroutines.delay(2500L)
+            if (!isPaused && !isSeekingSlider && !hasMenuOverlay && !isHoveringControls) {
+                controlsVisible = false
+            }
+        }
+    }
+
+    val controlsHoverModifier = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                when (ev.type) {
+                    PointerEventType.Enter, PointerEventType.Move -> {
+                        isHoveringControls = true
+                        controlsVisible = true
+                    }
+                    PointerEventType.Exit -> {
+                        isHoveringControls = false
+                        controlsInteractionTick++
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color.Black)
             .onGloballyPositioned { coords ->
                 rootWindowSize = coords.size
                 syncDesktopDisplayMetrics(context, coords.size.width, coords.size.height)
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.type == PointerEventType.Move || ev.type == PointerEventType.Enter) {
+                            if (lookupRequest == null) {
+                                controlsVisible = true
+                                controlsInteractionTick++
+                            }
+                        } else if (ev.type == PointerEventType.Exit) {
+                            isHoveringControls = false
+                            controlsInteractionTick++
+                        }
+                    }
+                }
             },
     ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0C0D10)),
-    ) {
-        // Top app bar (Android player overlay style).
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = ::exitPlayer) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                )
-            }
-            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(
-                    text = displayTitle,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (displaySubtitle.isNotBlank()) {
+        val topBarContent: @Composable (Modifier) -> Unit = { barMod ->
+            Row(
+                modifier = barMod
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = ::exitPlayer) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(
-                        text = displaySubtitle,
-                        color = Color(0xFFB9BCC8),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = displayTitle,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (displaySubtitle.isNotBlank()) {
+                        Text(
+                            text = displaySubtitle,
+                            color = Color(0xFFB9BCC8),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            IconButton(
-                onClick = {
-                    activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
-                },
-                enabled = mpvInitialized,
-            ) {
-                Icon(
-                    Icons.Default.FormatListBulleted,
-                    contentDescription = "Subtitle overview",
-                    tint = if (activePanel == Panels.SubtitleSideList) {
-                        MaterialTheme.colorScheme.primary
-                    } else if (mpvInitialized) {
-                        Color.White
-                    } else {
-                        Color(0xFF555762)
+                IconButton(
+                    onClick = {
+                        activePanel = if (activePanel == Panels.SubtitleSideList) Panels.None else Panels.SubtitleSideList
                     },
-                )
-            }
-            IconButton(
-                onClick = {
-                    activePanel = if (activePanel == Panels.SubtitleSettings) Panels.None else Panels.SubtitleSettings
-                },
-                enabled = mpvInitialized,
-            ) {
-                Icon(
-                    Icons.Default.Tune,
-                    contentDescription = "Subtitle appearance & size",
-                    tint = if (activePanel == Panels.SubtitleSettings) {
-                        MaterialTheme.colorScheme.primary
-                    } else if (mpvInitialized) {
-                        Color.White
-                    } else {
-                        Color(0xFF555762)
+                    enabled = mpvInitialized,
+                ) {
+                    Icon(
+                        Icons.Default.FormatListBulleted,
+                        contentDescription = "Subtitle overview",
+                        tint = if (activePanel == Panels.SubtitleSideList) {
+                            MaterialTheme.colorScheme.primary
+                        } else if (mpvInitialized) {
+                            Color.White
+                        } else {
+                            Color(0xFF555762)
+                        },
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        activePanel = if (activePanel == Panels.SubtitleSettings) Panels.None else Panels.SubtitleSettings
                     },
-                )
-            }
-            IconButton(
-                onClick = ::lookupCurrentSubtitle,
-                enabled = mpvInitialized && subTracks.isNotEmpty(),
-            ) {
-                Icon(
-                    Icons.Default.Search,
-                    contentDescription = "Look up subtitle line",
-                    tint = if (mpvInitialized && subTracks.isNotEmpty()) Color.White else Color(0xFF555762),
-                )
-            }
-            IconButton(onClick = onToggleFullscreen) {
-                Icon(
-                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    contentDescription = "Toggle fullscreen",
-                    tint = Color.White,
-                )
+                    enabled = mpvInitialized,
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = "Subtitle appearance & size",
+                        tint = if (activePanel == Panels.SubtitleSettings) {
+                            MaterialTheme.colorScheme.primary
+                        } else if (mpvInitialized) {
+                            Color.White
+                        } else {
+                            Color(0xFF555762)
+                        },
+                    )
+                }
+                IconButton(
+                    onClick = ::lookupCurrentSubtitle,
+                    enabled = mpvInitialized && subTracks.isNotEmpty(),
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Look up subtitle line",
+                        tint = if (mpvInitialized && subTracks.isNotEmpty()) Color.White else Color(0xFF555762),
+                    )
+                }
+                IconButton(onClick = onToggleFullscreen) {
+                    Icon(
+                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = "Toggle fullscreen",
+                        tint = Color.White,
+                    )
+                }
             }
         }
 
-        // Video surface: on Linux we use libmpv's OpenGL Render API directly inside a pure
-        // Compose Canvas (zero SwingPanel/X11 hacks — popups, highlights, and panels float over live video).
-        // On platforms without mpv_render_jni (e.g. Windows), fall back to heavyweight SwingPanel.
-        val hasOverlay = showSubtitleDialog ||
-            showAudioDialog ||
-            showEpisodesDialog ||
-            jimakuDialogOpen ||
-            speedMenuOpen ||
-            activePanel != Panels.None ||
-            lookupRequest != null
-        if (!useGlRender) {
-            LaunchedEffect(hasOverlay) {
-                androidx.compose.runtime.withFrameNanos { }
-                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
-                androidx.compose.runtime.withFrameNanos { }
-                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
+        val statusLine = when {
+            errorMessage != null -> errorMessage
+            loadingMessage != null -> loadingMessage
+            else -> null
+        }
+
+        val bottomBarContent: @Composable (Modifier) -> Unit = { barMod ->
+            Column(modifier = barMod.fillMaxWidth()) {
+                if (statusLine != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xCC15161C))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (errorMessage == null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = statusLine,
+                            color = if (errorMessage != null) MaterialTheme.colorScheme.error else Color(0xFFD0D2DC),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+                ) {
+                    PlayerSeekBar(
+                        timePosProvider = { timePos },
+                        duration = duration,
+                        isSeeking = isSeekingSlider,
+                        sliderPos = sliderPos,
+                        onValueChange = {
+                            isSeekingSlider = true
+                            sliderPos = it
+                        },
+                        onValueChangeFinished = {
+                            val target = sliderPos
+                            isSeekingSlider = false
+                            timePos = target
+                            runtimeRefs.latestExactTimePos = target
+                            if (mpvInitialized) {
+                                MPVLib.command(arrayOf("seek", target.toString(), "absolute"))
+                            }
+                        },
+                    )
+
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        // Left: playback speed (Android bottom-left control).
+                        Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                            TextButton(
+                                onClick = { speedMenuOpen = true },
+                                enabled = mpvInitialized,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "${trimSpeed(speed)}x",
+                                    color = if (mpvInitialized) Color.White else Color(0xFF6B6D77),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = speedMenuOpen,
+                                onDismissRequest = { speedMenuOpen = false },
+                            ) {
+                                PLAYBACK_SPEEDS.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${trimSpeed(option)}x" + if (option == speed) "  ✓" else "",
+                                            )
+                                        },
+                                        onClick = {
+                                            speedMenuOpen = false
+                                            speed = option
+                                            MPVLib.setPropertyDouble("speed", option)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // True-centered transport: previous, -10s, play/pause, +10s, next.
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerIconButton(
+                                icon = Icons.Default.SkipPrevious,
+                                description = "Previous episode",
+                                enabled = prevEp != null,
+                                size = 28.dp,
+                            ) {
+                                if (prevEp != null) {
+                                    persistProgress()
+                                    activeEpisodeId = prevEp.id
+                                }
+                            }
+                            PlayerIconButton(
+                                icon = Icons.Default.Replay10,
+                                description = "Back 10 seconds",
+                                enabled = mpvInitialized,
+                                size = 26.dp,
+                            ) { seekBy(-10.0) }
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp)
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (mpvInitialized) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color(0xFF2A2B34)
+                                        },
+                                    )
+                                    .clickable(enabled = mpvInitialized, onClick = ::togglePause),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = if (isPaused) "Play" else "Pause",
+                                    tint = if (mpvInitialized) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        Color(0xFF6B6D77)
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            PlayerIconButton(
+                                icon = Icons.Default.Forward10,
+                                description = "Forward 10 seconds",
+                                enabled = mpvInitialized,
+                                size = 26.dp,
+                            ) { seekBy(10.0) }
+                            PlayerIconButton(
+                                icon = Icons.Default.SkipNext,
+                                description = "Next episode",
+                                enabled = nextEp != null,
+                                size = 28.dp,
+                            ) {
+                                if (nextEp != null) {
+                                    persistProgress()
+                                    activeEpisodeId = nextEp.id
+                                }
+                            }
+                        }
+
+                        // Right: episodes, audio, subtitles, mute + volume.
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (episodeList.isNotEmpty()) {
+                                PlayerIconButton(
+                                    icon = Icons.AutoMirrored.Filled.List,
+                                    description = "Episodes",
+                                    enabled = true,
+                                    size = 22.dp,
+                                ) { showEpisodesDialog = true }
+                            }
+                            if (audioTracks.isNotEmpty()) {
+                                PlayerIconButton(
+                                    icon = Icons.Default.Audiotrack,
+                                    description = "Audio tracks",
+                                    enabled = mpvInitialized,
+                                    size = 22.dp,
+                                ) { showAudioDialog = true }
+                            }
+                            PlayerIconButton(
+                                icon = Icons.Default.Subtitles,
+                                description = "Subtitles",
+                                enabled = mpvInitialized,
+                                size = 22.dp,
+                            ) { showSubtitleDialog = true }
+                            PlayerIconButton(
+                                icon = if (isMuted || volume == 0) {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                },
+                                description = "Mute",
+                                enabled = mpvInitialized,
+                                size = 22.dp,
+                                onClick = ::toggleMute,
+                            )
+                            Slider(
+                                value = (if (isMuted) 0 else volume).toFloat().coerceIn(0f, 150f),
+                                onValueChange = {
+                                    val next = it.toInt()
+                                    volume = next
+                                    isMuted = next == 0
+                                    if (mpvInitialized) {
+                                        MPVLib.setPropertyBoolean("mute", isMuted)
+                                        MPVLib.setPropertyInt("volume", next)
+                                    }
+                                },
+                                valueRange = 0f..150f,
+                                modifier = Modifier.width(84.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color(0xFF3B3B47),
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
-        val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black)
-                .onGloballyPositioned { coords ->
-                    videoOrigin = coords.positionInRoot()
-                    videoSize = coords.size
-                },
-        ) {
-            val activeLookup = lookupRequest
-            if (useGlRender) {
+
+        if (useGlRender) {
+            // Full-bleed OpenGL video canvas with auto-hiding floating overlay controls.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .onGloballyPositioned { coords ->
+                        videoOrigin = coords.positionInRoot()
+                        videoSize = coords.size
+                    },
+            ) {
+                val activeLookup = lookupRequest
                 if (mpvInitialized) {
                     MpvVideoCanvas(
                         controller = glSurfaceController,
@@ -1770,324 +2045,149 @@ fun DesktopPlayerScreen(
                         }
                     }
                 }
-            } else {
-                // Fallback SwingPanel path (non-Linux / no GL render bridge): frozen backdrop + SwingPanel
-                val backdrop = frozenFrameBitmap
-                if (activeLookup != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(activeLookup, videoSize) {
-                                detectTapGestures { offset ->
-                                    lookupSubtitleAt(
-                                        x = offset.x,
-                                        y = offset.y,
-                                        width = videoSize.width.coerceAtLeast(1),
-                                        height = videoSize.height.coerceAtLeast(1),
-                                        useFrozen = true,
-                                    )
-                                }
-                            },
-                    ) {
-                        if (backdrop != null) {
-                            Image(
-                                bitmap = backdrop,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        if (activeLookup.matchedCharCount > 0 && activeLookup.nativeRectangles.isNotEmpty()) {
-                            ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                                val start = activeLookup.charOffset + activeLookup.matchOffset
-                                val end = start + activeLookup.matchedCharCount
-                                activeLookup.nativeRectangles.mergedHighlightBounds(start, end).forEach { rect ->
-                                    drawRect(highlightColor, rect.topLeft, rect.size)
+            }
+
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                topBarContent(
+                    controlsHoverModifier.background(
+                        Brush.verticalGradient(listOf(Color(0xCC0C0D10), Color.Transparent)),
+                    ),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = controlsVisible || statusLine != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                bottomBarContent(
+                    controlsHoverModifier.background(
+                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6111218))),
+                    ),
+                )
+            }
+        } else {
+            // Non-GL fallback (Windows SwingPanel): keep bars outside heavyweight Canvas.
+            LaunchedEffect(hasOverlay) {
+                androidx.compose.runtime.withFrameNanos { }
+                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
+                androidx.compose.runtime.withFrameNanos { }
+                runtimeRefs.swingHostWindow?.let { requestSkiaRedraw(it) }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0C0D10)),
+            ) {
+                topBarContent(Modifier)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .onGloballyPositioned { coords ->
+                            videoOrigin = coords.positionInRoot()
+                            videoSize = coords.size
+                        },
+                ) {
+                    val activeLookup = lookupRequest
+                    val backdrop = frozenFrameBitmap
+                    if (activeLookup != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(activeLookup, videoSize) {
+                                    detectTapGestures { offset ->
+                                        lookupSubtitleAt(
+                                            x = offset.x,
+                                            y = offset.y,
+                                            width = videoSize.width.coerceAtLeast(1),
+                                            height = videoSize.height.coerceAtLeast(1),
+                                            useFrozen = true,
+                                        )
+                                    }
+                                },
+                        ) {
+                            if (backdrop != null) {
+                                Image(
+                                    bitmap = backdrop,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            if (activeLookup.matchedCharCount > 0 && activeLookup.nativeRectangles.isNotEmpty()) {
+                                ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                                    val start = activeLookup.charOffset + activeLookup.matchOffset
+                                    val end = start + activeLookup.matchedCharCount
+                                    activeLookup.nativeRectangles.mergedHighlightBounds(start, end).forEach { rect ->
+                                        drawRect(highlightColor, rect.topLeft, rect.size)
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                SwingPanel(
-                    modifier = if (hasOverlay) Modifier.size(0.dp) else Modifier.fillMaxSize(),
-                    factory = {
-                        MpvHostCanvas(
-                            mpvView = mpvView,
-                            onReadyChanged = { ready -> canvasReady = ready },
-                            onClick = { x, y, w, h ->
-                                if (!lookupSubtitleAt(x, y, w, h)) {
-                                    togglePause()
-                                }
-                            },
-                            onDoubleClick = onToggleFullscreen,
-                        )
-                    },
-                    update = { canvas ->
-                        val shouldShow = !hasOverlay
-                        var changed = false
-                        if (canvas.isVisible != shouldShow) {
-                            canvas.isVisible = shouldShow
-                            changed = true
-                        }
-                        canvas.parent?.let { p ->
-                            if (p.background != java.awt.Color.BLACK) {
-                                p.background = java.awt.Color.BLACK
-                            }
-                            if (p.isVisible != shouldShow) {
-                                p.isVisible = shouldShow
+                    SwingPanel(
+                        modifier = if (hasOverlay) Modifier.size(0.dp) else Modifier.fillMaxSize(),
+                        factory = {
+                            MpvHostCanvas(
+                                mpvView = mpvView,
+                                onReadyChanged = { ready -> canvasReady = ready },
+                                onClick = { x, y, w, h ->
+                                    if (!lookupSubtitleAt(x, y, w, h)) {
+                                        togglePause()
+                                    }
+                                },
+                                onDoubleClick = onToggleFullscreen,
+                            )
+                        },
+                        update = { canvas ->
+                            val shouldShow = !hasOverlay
+                            var changed = false
+                            if (canvas.isVisible != shouldShow) {
+                                canvas.isVisible = shouldShow
                                 changed = true
                             }
-                        }
-                        val ancestor = SwingUtilities.getWindowAncestor(canvas)
-                        if (ancestor != null) {
-                            runtimeRefs.swingHostWindow = ancestor
-                            if (ancestor.background != java.awt.Color.BLACK) {
-                                ancestor.background = java.awt.Color.BLACK
-                            }
-                            (ancestor as? javax.swing.RootPaneContainer)?.contentPane?.let { cp ->
-                                if (cp.background != java.awt.Color.BLACK) {
-                                    cp.background = java.awt.Color.BLACK
+                            canvas.parent?.let { p ->
+                                if (p.background != java.awt.Color.BLACK) {
+                                    p.background = java.awt.Color.BLACK
+                                }
+                                if (p.isVisible != shouldShow) {
+                                    p.isVisible = shouldShow
+                                    changed = true
                                 }
                             }
-                        }
-                        if (changed && ancestor != null) {
-                            canvas.parent?.revalidate()
-                            SwingUtilities.invokeLater {
-                                requestSkiaRedraw(ancestor)
-                                SwingUtilities.invokeLater { requestSkiaRedraw(ancestor) }
+                            val ancestor = SwingUtilities.getWindowAncestor(canvas)
+                            if (ancestor != null) {
+                                runtimeRefs.swingHostWindow = ancestor
+                                if (ancestor.background != java.awt.Color.BLACK) {
+                                    ancestor.background = java.awt.Color.BLACK
+                                }
+                                (ancestor as? javax.swing.RootPaneContainer)?.contentPane?.let { cp ->
+                                    if (cp.background != java.awt.Color.BLACK) {
+                                        cp.background = java.awt.Color.BLACK
+                                    }
+                                }
                             }
-                        }
-                    },
-                )
-            }
-        }
-
-        // Status strip while resolving / buffering / failed.
-        val statusLine = when {
-            errorMessage != null -> errorMessage
-            loadingMessage != null -> loadingMessage
-            else -> null
-        }
-        if (statusLine != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF15161C))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (errorMessage == null) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Text(
-                    text = statusLine,
-                    color = if (errorMessage != null) MaterialTheme.colorScheme.error else Color(0xFFD0D2DC),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        // Bottom control panel (seek bar + transport + tracks/volume).
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF111218))
-                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
-        ) {
-            PlayerSeekBar(
-                timePosProvider = { timePos },
-                duration = duration,
-                isSeeking = isSeekingSlider,
-                sliderPos = sliderPos,
-                onValueChange = {
-                    isSeekingSlider = true
-                    sliderPos = it
-                },
-                onValueChangeFinished = {
-                    val target = sliderPos
-                    isSeekingSlider = false
-                    timePos = target
-                    runtimeRefs.latestExactTimePos = target
-                    if (mpvInitialized) {
-                        MPVLib.command(arrayOf("seek", target.toString(), "absolute"))
-                    }
-                },
-            )
-
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                // Left: playback speed (Android bottom-left control).
-                Box(modifier = Modifier.align(Alignment.CenterStart)) {
-                    TextButton(
-                        onClick = { speedMenuOpen = true },
-                        enabled = mpvInitialized,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "${trimSpeed(speed)}x",
-                            color = if (mpvInitialized) Color.White else Color(0xFF6B6D77),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = speedMenuOpen,
-                        onDismissRequest = { speedMenuOpen = false },
-                    ) {
-                        PLAYBACK_SPEEDS.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "${trimSpeed(option)}x" + if (option == speed) "  ✓" else "",
-                                    )
-                                },
-                                onClick = {
-                                    speedMenuOpen = false
-                                    speed = option
-                                    MPVLib.setPropertyDouble("speed", option)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // True-centered transport: previous, -10s, play/pause, +10s, next.
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PlayerIconButton(
-                        icon = Icons.Default.SkipPrevious,
-                        description = "Previous episode",
-                        enabled = prevEp != null,
-                        size = 28.dp,
-                    ) {
-                        if (prevEp != null) {
-                            persistProgress()
-                            activeEpisodeId = prevEp.id
-                        }
-                    }
-                    PlayerIconButton(
-                        icon = Icons.Default.Replay10,
-                        description = "Back 10 seconds",
-                        enabled = mpvInitialized,
-                        size = 26.dp,
-                    ) { seekBy(-10.0) }
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp)
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (mpvInitialized) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    Color(0xFF2A2B34)
-                                },
-                            )
-                            .clickable(enabled = mpvInitialized, onClick = ::togglePause),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = if (isPaused) "Play" else "Pause",
-                            tint = if (mpvInitialized) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                Color(0xFF6B6D77)
-                            },
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                    PlayerIconButton(
-                        icon = Icons.Default.Forward10,
-                        description = "Forward 10 seconds",
-                        enabled = mpvInitialized,
-                        size = 26.dp,
-                    ) { seekBy(10.0) }
-                    PlayerIconButton(
-                        icon = Icons.Default.SkipNext,
-                        description = "Next episode",
-                        enabled = nextEp != null,
-                        size = 28.dp,
-                    ) {
-                        if (nextEp != null) {
-                            persistProgress()
-                            activeEpisodeId = nextEp.id
-                        }
-                    }
-                }
-
-                // Right: episodes, audio, subtitles, mute + volume.
-                Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (episodeList.isNotEmpty()) {
-                        PlayerIconButton(
-                            icon = Icons.AutoMirrored.Filled.List,
-                            description = "Episodes",
-                            enabled = true,
-                            size = 22.dp,
-                        ) { showEpisodesDialog = true }
-                    }
-                    if (audioTracks.isNotEmpty()) {
-                        PlayerIconButton(
-                            icon = Icons.Default.Audiotrack,
-                            description = "Audio tracks",
-                            enabled = mpvInitialized,
-                            size = 22.dp,
-                        ) { showAudioDialog = true }
-                    }
-                    PlayerIconButton(
-                        icon = Icons.Default.Subtitles,
-                        description = "Subtitles",
-                        enabled = mpvInitialized,
-                        size = 22.dp,
-                    ) { showSubtitleDialog = true }
-                    PlayerIconButton(
-                        icon = if (isMuted || volume == 0) {
-                            Icons.AutoMirrored.Filled.VolumeOff
-                        } else {
-                            Icons.AutoMirrored.Filled.VolumeUp
-                        },
-                        description = "Mute",
-                        enabled = mpvInitialized,
-                        size = 22.dp,
-                        onClick = ::toggleMute,
-                    )
-                    Slider(
-                        value = (if (isMuted) 0 else volume).toFloat().coerceIn(0f, 150f),
-                        onValueChange = {
-                            val next = it.toInt()
-                            volume = next
-                            isMuted = next == 0
-                            if (mpvInitialized) {
-                                MPVLib.setPropertyBoolean("mute", isMuted)
-                                MPVLib.setPropertyInt("volume", next)
+                            if (changed && ancestor != null) {
+                                canvas.parent?.revalidate()
+                                SwingUtilities.invokeLater {
+                                    requestSkiaRedraw(ancestor)
+                                    SwingUtilities.invokeLater { requestSkiaRedraw(ancestor) }
+                                }
                             }
                         },
-                        valueRange = 0f..150f,
-                        modifier = Modifier.width(84.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color(0xFF3B3B47),
-                        ),
                     )
                 }
+                bottomBarContent(Modifier.background(Color(0xFF111218)))
             }
         }
-    }
 
     if (showEpisodesDialog) {
         PlayerOverlayDialog(
