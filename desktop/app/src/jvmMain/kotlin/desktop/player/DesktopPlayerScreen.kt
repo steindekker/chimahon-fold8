@@ -272,15 +272,15 @@ private data class PlayerSubtitleLookupUi(
  * for a displayable heavyweight AWT [Canvas] using `java.desktop`'s peer API.
  */
 object DesktopNativeWindow {
-    fun getWindowHandle(canvas: Canvas): Long {
-        if (!canvas.isDisplayable) return 0L
+    fun getWindowHandle(component: java.awt.Component): Long {
+        if (!component.isDisplayable) return 0L
         return runCatching {
             val accessorCls = Class.forName("sun.awt.AWTAccessor")
             val compAccessorCls = Class.forName("sun.awt.AWTAccessor\$ComponentAccessor")
             val compAccessor = accessorCls.getMethod("getComponentAccessor").invoke(null)
             val getPeer = compAccessorCls.getMethod("getPeer", java.awt.Component::class.java)
             getPeer.trySetAccessible()
-            val peer = getPeer.invoke(compAccessor, canvas) ?: return 0L
+            val peer = getPeer.invoke(compAccessor, component) ?: return 0L
             for (methodName in listOf("getHWnd", "getWindow")) {
                 val method = runCatching { peer.javaClass.getMethod(methodName) }.getOrNull()
                 if (method != null) {

@@ -53,6 +53,7 @@ internal object MpvRenderBridge {
     @JvmStatic external fun nativeRender(force: Boolean): Int
     @JvmStatic external fun nativeWaitForUpdate(): Boolean
     @JvmStatic external fun nativeDestroy(deleteTexture: Boolean)
+    @JvmStatic external fun nativeSetX11Fullscreen(xid: Long, fullscreen: Boolean): Boolean
 }
 
 private const val GL_TEXTURE_2D = 0x0DE1

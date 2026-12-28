@@ -526,6 +526,71 @@ Java_desktop_player_MpvRenderBridge_nativeDestroy(JNIEnv *, jclass, jboolean del
     g_glx_ctx = nullptr;
 }
 
+// Sends an EWMH _NET_WM_STATE ClientMessage for _NET_WM_STATE_FULLSCREEN to the X11 root window.
+// Works natively on X11 and XWayland compositors (niri, Hyprland, Sway, GNOME, KDE) without
+// recreating the AWT peer or breaking Skiko's OpenGL context.
+JNIEXPORT jboolean JNICALL
+Java_desktop_player_MpvRenderBridge_nativeSetX11Fullscreen(JNIEnv *, jclass, jlong xid, jboolean fullscreen) {
+    if (xid == 0) return JNI_FALSE;
+    void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_NOLOAD);
+    if (!x11) x11 = dlopen("libX11.so.6", RTLD_LAZY);
+    if (!x11) return JNI_FALSE;
+
+    using fn_XOpenDisplay = void *(*)(const char *);
+    using fn_XCloseDisplay = int (*)(void *);
+    using fn_XDefaultRootWindow = unsigned long (*)(void *);
+    using fn_XInternAtom = unsigned long (*)(void *, const char *, int);
+    using fn_XSendEvent = int (*)(void *, unsigned long, int, long, void *);
+    using fn_XFlush = int (*)(void *);
+
+    auto pOpen = reinterpret_cast<fn_XOpenDisplay>(dlsym(x11, "XOpenDisplay"));
+    auto pClose = reinterpret_cast<fn_XCloseDisplay>(dlsym(x11, "XCloseDisplay"));
+    auto pRoot = reinterpret_cast<fn_XDefaultRootWindow>(dlsym(x11, "XDefaultRootWindow"));
+    auto pAtom = reinterpret_cast<fn_XInternAtom>(dlsym(x11, "XInternAtom"));
+    auto pSend = reinterpret_cast<fn_XSendEvent>(dlsym(x11, "XSendEvent"));
+    auto pFlush = reinterpret_cast<fn_XFlush>(dlsym(x11, "XFlush"));
+    if (!pOpen || !pClose || !pRoot || !pAtom || !pSend || !pFlush) return JNI_FALSE;
+
+    void *dpy = pOpen(nullptr);
+    if (!dpy) return JNI_FALSE;
+
+    unsigned long root = pRoot(dpy);
+    unsigned long wm_state = pAtom(dpy, "_NET_WM_STATE", 0);
+    unsigned long wm_fullscreen = pAtom(dpy, "_NET_WM_STATE_FULLSCREEN", 0);
+    if (!wm_state || !wm_fullscreen) {
+        pClose(dpy);
+        return JNI_FALSE;
+    }
+
+    struct XClientMessageEventCompat {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        unsigned long window;
+        unsigned long message_type;
+        int format;
+        long l[5];
+        long pad[14];
+    };
+    XClientMessageEventCompat ev{};
+    ev.type = 33; // ClientMessage
+    ev.window = static_cast<unsigned long>(xid);
+    ev.message_type = wm_state;
+    ev.format = 32;
+    ev.l[0] = fullscreen == JNI_TRUE ? 1L : 0L; // _NET_WM_STATE_ADD : _NET_WM_STATE_REMOVE
+    ev.l[1] = static_cast<long>(wm_fullscreen);
+    ev.l[2] = 0L;
+    ev.l[3] = 1L; // normal application source indication
+    ev.l[4] = 0L;
+
+    // SubstructureRedirectMask (1 << 20) | SubstructureNotifyMask (1 << 19)
+    pSend(dpy, root, 0, (1L << 20) | (1L << 19), &ev);
+    pFlush(dpy);
+    pClose(dpy);
+    return JNI_TRUE;
+}
+
 } // extern "C"
 
 #else
@@ -539,5 +604,6 @@ JNIEXPORT jint JNICALL Java_desktop_player_MpvRenderBridge_nativeEnsureFbo(JNIEn
 JNIEXPORT jint JNICALL Java_desktop_player_MpvRenderBridge_nativeRender(JNIEnv *, jclass, jboolean) { return 0; }
 JNIEXPORT jboolean JNICALL Java_desktop_player_MpvRenderBridge_nativeWaitForUpdate(JNIEnv *, jclass) { return JNI_FALSE; }
 JNIEXPORT void JNICALL Java_desktop_player_MpvRenderBridge_nativeDestroy(JNIEnv *, jclass, jboolean) {}
+JNIEXPORT jboolean JNICALL Java_desktop_player_MpvRenderBridge_nativeSetX11Fullscreen(JNIEnv *, jclass, jlong, jboolean) { return JNI_FALSE; }
 }
 #endif

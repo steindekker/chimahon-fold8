@@ -180,11 +180,33 @@ fun main(args: Array<String>) {
                 }
                 .apply()
         }
+        var x11Fullscreen by remember { mutableStateOf(false) }
+        var hostWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+        val isWindowFullscreen: () -> Boolean = {
+            x11Fullscreen || windowState.placement == WindowPlacement.Fullscreen
+        }
         val toggleFullscreen = {
-            windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
-                WindowPlacement.Floating
+            val hostWin = hostWindowRef
+            val next = !isWindowFullscreen()
+            val handledByX11 = if (hostWin != null && desktop.player.MpvRenderBridge.isAvailable) {
+                val xid = desktop.player.DesktopNativeWindow.getWindowHandle(hostWin)
+                if (xid != 0L) {
+                    desktop.player.MpvRenderBridge.nativeSetX11Fullscreen(xid, next)
+                } else {
+                    false
+                }
             } else {
-                WindowPlacement.Fullscreen
+                false
+            }
+            if (handledByX11) {
+                x11Fullscreen = next
+            } else {
+                x11Fullscreen = false
+                windowState.placement = if (next) {
+                    WindowPlacement.Fullscreen
+                } else {
+                    WindowPlacement.Floating
+                }
             }
         }
         Window(
@@ -193,6 +215,7 @@ fun main(args: Array<String>) {
             state = windowState,
         ) {
             LaunchedEffect(window) {
+                hostWindowRef = window
                 runCatching {
                     System.err.println("[desktop] Skiko renderApi=${window.renderApi}")
                 }
@@ -306,7 +329,7 @@ fun main(args: Array<String>) {
                                 initialVideoUrl != null -> DesktopPlayerVoyagerScreen(
                                     standaloneUrl = initialVideoUrl,
                                     onToggleFullscreen = toggleFullscreen,
-                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                    isFullscreenProvider = isWindowFullscreen,
                                     onExitAtRoot = { exitApplication() },
                                 )
                                 startExtensions -> ExtensionsScreen()
@@ -381,7 +404,7 @@ fun main(args: Array<String>) {
                                                     hostIndex = hostIndex,
                                                     vidIndex = vidIndex,
                                                     onToggleFullscreen = toggleFullscreen,
-                                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                                    isFullscreenProvider = isWindowFullscreen,
                                                 ),
                                             )
                                         }
@@ -394,7 +417,7 @@ fun main(args: Array<String>) {
                                                     standaloneUrl = standaloneUrl,
                                                     standaloneTitle = title,
                                                     onToggleFullscreen = toggleFullscreen,
-                                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                                    isFullscreenProvider = isWindowFullscreen,
                                                 ),
                                             )
                                         }
