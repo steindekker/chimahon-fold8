@@ -162,10 +162,10 @@ import eu.kanade.tachiyomi.ui.player.utils.displayName
 import eu.kanade.tachiyomi.ui.player.utils.findActiveSubtitleCueMatch
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
 import eu.kanade.tachiyomi.ui.player.utils.isImageSubtitleCodec
-import eu.kanade.tachiyomi.ui.player.utils.matchedSrtFiles
+import eu.kanade.tachiyomi.ui.player.utils.matchedSubtitleFiles
 import eu.kanade.tachiyomi.ui.player.utils.maxSubtitleCueDuration
 import eu.kanade.tachiyomi.ui.player.utils.prepareSubtitleCues
-import eu.kanade.tachiyomi.ui.player.utils.selectBestJimakuEntry
+import eu.kanade.tachiyomi.ui.player.utils.selectJimakuEntries
 import eu.kanade.tachiyomi.ui.player.utils.subtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
@@ -918,13 +918,13 @@ fun DesktopPlayerScreen(
         guess: JimakuMediaGuess,
     ): List<JimakuFile> {
         return jimakuApi.getFiles(apiKey, entry.id, guess.episode)
-            .matchedSrtFiles(guess, episodeFiltered = guess.episode != null)
+            .matchedSubtitleFiles(guess, episodeFiltered = guess.episode != null)
             .ifEmpty {
                 if (guess.episode == null) {
                     emptyList()
                 } else {
                     jimakuApi.getFiles(apiKey, entry.id, null)
-                        .matchedSrtFiles(guess, episodeFiltered = false)
+                        .matchedSubtitleFiles(guess, episodeFiltered = false)
                 }
             }
             .distinctBy { it.url }
@@ -949,7 +949,7 @@ fun DesktopPlayerScreen(
                     jimakuState = JimakuUiState.Error("No Jimaku entries found for \"${guess.title}\"")
                     return@launch
                 }
-                val entry = selectBestJimakuEntry(entries, guess.title) ?: entries.first()
+                val entry = selectJimakuEntries(entries, guess.title).firstOrNull() ?: entries.first()
                 jimakuState = JimakuUiState.LoadingFiles(entry)
                 val files = withContext(Dispatchers.IO) { loadJimakuFilesForGuess(apiKey, entry, guess) }
                 jimakuState = if (files.isEmpty()) {
@@ -1775,6 +1775,7 @@ fun DesktopPlayerScreen(
             displaySubtitle = playback.subtitle
             currentPlayback = playback
             currentSourceLang = playback.sourceLang
+            loadingMessage = "Starting player..."
             pendingPlayback = playback
         }.onFailure { err ->
             loadingMessage = null
@@ -1789,7 +1790,16 @@ fun DesktopPlayerScreen(
         pendingPlayback = null
 
         val isWindows = System.getProperty("os.name").lowercase().contains("win")
-        val targetUrl = if (isWindows && playback.url.startsWith("https://", ignoreCase = true)) {
+        val isHttpUrl = playback.url.startsWith("http://", ignoreCase = true) ||
+            playback.url.startsWith("https://", ignoreCase = true)
+        val hasCommaHeader = playback.headers.any { (_, v) -> ',' in v }
+        val useProxy = isHttpUrl && (
+            (isWindows && playback.url.startsWith("https://", ignoreCase = true)) ||
+                hasCommaHeader
+            )
+        MPVLib.setOptionString("network-timeout", "30")
+        MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+        val targetUrl = if (useProxy) {
             streamProxy.clearSession()
             MPVLib.setOptionString("http-header-fields", "")
             streamProxy.wrap(playback.url, playback.headers)
@@ -2939,6 +2949,7 @@ private fun DesktopPlayerPanels(
                 timing = subtitleListTiming,
                 onSelectTrack = onSelectSubtitleListTrack,
                 onSelectCue = onSelectSubtitleCue,
+                onSyncCue = {},
                 onLookupWord = onLookupSubtitleCueWord,
                 onDismissRequest = onDismissRequest,
                 forceSidePanel = true,

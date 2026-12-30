@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
 import eu.kanade.tachiyomi.data.animedownload.AnimeDownloadManager
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.entries.anime.model.Anime
@@ -66,23 +67,35 @@ class EpisodeLoader {
          */
         private suspend fun getHostersOnHttp(episode: Episode, source: AnimeHttpSource): List<Hoster> {
             // TODO(1.6): Remove else block when dropping support for ext lib <1.6
-            return try {
-                if (checkHasHosters(source)) {
-                    source.getHosterList(episode.toSEpisode())
-                        .let { source.run { it.sortHosters() } }
-                } else {
-                    source.getVideoList(episode.toSEpisode())
-                        .let { source.run { it.sortVideos() } }
-                        .toHosterList()
+            val hasHosters = checkHasHosters(source)
+            repeat(2) { attempt ->
+                try {
+                    val result = if (hasHosters) {
+                        source.getHosterList(episode.toSEpisode())
+                            .let { source.run { it.sortHosters() } }
+                    } else {
+                        source.getVideoList(episode.toSEpisode())
+                            .let { source.run { it.sortVideos() } }
+                            .toHosterList()
+                    }
+                    if (result.isNotEmpty() || attempt == 1) return result
+                    logcat(LogPriority.WARN) { "Extension hoster fetch returned empty; retrying once" }
+                    delay(500)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (attempt == 0 && e is java.io.IOException) {
+                        logcat(LogPriority.WARN, e) { "Transient IO error fetching hosters; retrying once" }
+                        delay(500)
+                    } else {
+                        // Extension binary incompatibility (e.g. stale ext calling missing app APIs)
+                        // must degrade to an empty list, not kill the caller.
+                        logcat(LogPriority.ERROR, e) { "Extension hoster fetch failed" }
+                        return emptyList()
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // Extension binary incompatibility (e.g. stale ext calling missing app APIs)
-                // must degrade to an empty list, not kill the caller.
-                logcat(LogPriority.ERROR, e) { "Extension hoster fetch failed" }
-                emptyList()
             }
+            return emptyList()
         }
 
         private fun checkHasHosters(source: AnimeHttpSource): Boolean {

@@ -12,6 +12,14 @@ public class Paint {
         LEFT, CENTER, RIGHT
     }
 
+    public enum Cap {
+        BUTT, ROUND, SQUARE
+    }
+
+    public enum Join {
+        MITER, ROUND, BEVEL
+    }
+
     public static class FontMetrics {
         public float top;
         public float ascent;
@@ -26,6 +34,9 @@ public class Paint {
     private boolean dither;
     private boolean filterBitmap;
     private float strokeWidth = 0f;
+    private Cap strokeCap = Cap.BUTT;
+    private Join strokeJoin = Join.MITER;
+    private Typeface typeface;
     private float textSize = 12f;
     private boolean underlineText;
     private Shader shader;
@@ -66,6 +77,20 @@ public class Paint {
 
     public void setStrokeWidth(float width) { strokeWidth = width; invalidateSkia(); }
     public float getStrokeWidth() { return strokeWidth; }
+
+    public void setStrokeCap(Cap cap) { strokeCap = cap != null ? cap : Cap.BUTT; invalidateSkia(); }
+    public Cap getStrokeCap() { return strokeCap; }
+
+    public void setStrokeJoin(Join join) { strokeJoin = join != null ? join : Join.MITER; invalidateSkia(); }
+    public Join getStrokeJoin() { return strokeJoin; }
+
+    public Typeface setTypeface(Typeface typeface) {
+        this.typeface = typeface;
+        invalidateSkia();
+        return typeface;
+    }
+
+    public Typeface getTypeface() { return typeface; }
 
     public void setTextSize(float textSize) {
         this.textSize = textSize;
@@ -166,6 +191,28 @@ public class Paint {
                     break;
             }
             paint.setStrokeWidth(strokeWidth);
+            switch (strokeCap) {
+                case ROUND:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.ROUND);
+                    break;
+                case SQUARE:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.SQUARE);
+                    break;
+                default:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.BUTT);
+                    break;
+            }
+            switch (strokeJoin) {
+                case ROUND:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.ROUND);
+                    break;
+                case BEVEL:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.BEVEL);
+                    break;
+                default:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.MITER);
+                    break;
+            }
             cachedSkiaPaint = paint;
         }
         return cachedSkiaPaint;
@@ -195,6 +242,7 @@ public class Paint {
                 else if ("zh".equals(lang)) tf = typefaceForCodePoint(0x6F22); // 漢
                 else if ("ko".equals(lang)) tf = typefaceForCodePoint(0xD55C); // 한
             }
+            if (tf == null) tf = typefaceForCodePoint('A'); // an empty Font has no glyphs
             cachedFont = tf != null
                     ? new org.jetbrains.skia.Font(tf, Math.max(1f, textSize))
                     : new org.jetbrains.skia.Font();
@@ -230,17 +278,10 @@ public class Paint {
         return fallback;
     }
 
-    private static final org.jetbrains.skia.SamplingMode MITCHELL_CUBIC =
-            new org.jetbrains.skia.CubicResampler(1f / 3f, 1f / 3f);
-
-    /**
-     * Sampling for bitmap scaling: Mitchell-Netravali bicubic when filtering is enabled
-     * (runs in the GPU fragment shader with zero mipmap generation overhead and sharper
-     * ink/kanji lines on 4K displays), default (nearest) otherwise.
-     */
+    /** Sampling for bitmap scaling: linear when filtering is enabled, default (nearest) otherwise. */
     public org.jetbrains.skia.SamplingMode samplingMode() {
         return filterBitmap
-                ? MITCHELL_CUBIC
+                ? org.jetbrains.skia.SamplingMode.Companion.getLINEAR()
                 : org.jetbrains.skia.SamplingMode.Companion.getDEFAULT();
     }
 

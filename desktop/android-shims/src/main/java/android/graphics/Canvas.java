@@ -180,27 +180,16 @@ public class Canvas {
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, Rect dst, Paint paint) {
-        if (bitmap == null || bitmap.isRecycled() || dst == null) return;
-        org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
-        if (img == null) return;
-        org.jetbrains.skia.Rect srcRect = src != null
-                ? org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom)
-                : org.jetbrains.skia.Rect.makeLTRB(0, 0, bitmap.getWidth(), bitmap.getHeight());
-        sk.drawImageRect(img,
-                srcRect,
-                org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
-                sampling(paint), skPaint(paint), false);
+        drawBitmap(bitmap, src, new RectF(dst), paint);
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, RectF dst, Paint paint) {
-        if (bitmap == null || bitmap.isRecycled() || dst == null) return;
+        if (bitmap == null || bitmap.isRecycled()) return;
         org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
         if (img == null) return;
-        org.jetbrains.skia.Rect srcRect = src != null
-                ? org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom)
-                : org.jetbrains.skia.Rect.makeLTRB(0, 0, bitmap.getWidth(), bitmap.getHeight());
+        if (src == null) src = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
         sk.drawImageRect(img,
-                srcRect,
+                org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom),
                 org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
                 sampling(paint), skPaint(paint), false);
     }
@@ -234,6 +223,18 @@ public class Canvas {
         sk.drawCircle(cx, cy, radius, skPaint(paint));
     }
 
+    public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (oval != null && sk != null) {
+            sk.drawArc(oval.left, oval.top, oval.right, oval.bottom, startAngle, sweepAngle, useCenter, skPaint(paint));
+        }
+    }
+
+    public void drawArc(float left, float top, float right, float bottom, float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (sk != null) {
+            sk.drawArc(left, top, right, bottom, startAngle, sweepAngle, useCenter, skPaint(paint));
+        }
+    }
+
     public void drawPath(Path path, Paint paint) {
         if (path != null && sk != null) {
             sk.drawPath(path.skiaPath(), skPaint(paint));
@@ -263,9 +264,7 @@ public class Canvas {
     }
 
     private static org.jetbrains.skia.Font defaultFont() {
-        org.jetbrains.skia.Font font = new org.jetbrains.skia.Font();
-        font.setSize(12f);
-        return font;
+        return new Paint().skiaFont();
     }
 
     public void drawLine(float x1, float y1, float x2, float y2, Paint paint) {
