@@ -81,6 +81,14 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Write client_secrets.json
+        if: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRETS_JSON != '' }}
+        uses: DamianReeves/write-file-action@6929a9a6d1807689191dcc8bbe62b54d70a32b42 # v1.3
+        with:
+          path: app/src/main/assets/client_secrets.json
+          contents: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRETS_JSON }}
+          write-mode: overwrite
+
       - name: Build desktop release package
         shell: bash
         env:
