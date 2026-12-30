@@ -396,6 +396,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
             gravity = Gravity.CENTER_VERTICAL
         }
         private val ankiAddBtn = PopupVectorIconView(context, PopupVectorIconView.Kind.ADD)
+        private val ankiOptionsBtn = PopupVectorIconView(context, PopupVectorIconView.Kind.OPTIONS)
         private val ankiOpenBtn = PopupVectorIconView(context, PopupVectorIconView.Kind.OPEN)
         private val audioBtn = PopupVectorIconView(context, PopupVectorIconView.Kind.AUDIO)
 
@@ -416,6 +417,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
         init {
             addView(glossaryView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             actionBar.addView(ankiAddBtn)
+            actionBar.addView(ankiOptionsBtn)
             actionBar.addView(ankiOpenBtn)
             actionBar.addView(audioBtn)
             addView(actionBar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
@@ -641,6 +643,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
             }
 
             setupBtn(ankiAddBtn, gapPx)
+            setupBtn(ankiOptionsBtn, gapPx)
             setupBtn(ankiOpenBtn, gapPx)
             setupBtn(audioBtn, 0)
 
@@ -654,11 +657,10 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
                     callbacks.onAnkiLookup?.invoke(m.card.resultIndex, null, selectedDict, selectedText, false)
                 }
             }
-            ankiAddBtn.setOnLongClickListener {
-                val m = boundModel ?: return@setOnLongClickListener false
-                if (m.card.expression in activePendingAnkiExpressions) return@setOnLongClickListener true
+            ankiOptionsBtn.setOnClickListener {
+                val m = boundModel ?: return@setOnClickListener
+                if (m.card.expression in activePendingAnkiExpressions) return@setOnClickListener
                 callbacks.onAnkiLookup?.invoke(m.card.resultIndex, null, selectedDict, selectedText, false)
-                true
             }
             ankiOpenBtn.setOnClickListener {
                 val m = boundModel ?: return@setOnClickListener
@@ -696,11 +698,16 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
             val hasAnki = activeProfile.ankiEnabled && callbacks.onAnkiLookup != null
             val showAdd = hasAnki && !chromeStyle.ankiAddHidden && (!alreadyAdded || activeProfile.ankiDupAction != "prevent")
             ankiAddBtn.visibility = if (showAdd) View.VISIBLE else View.GONE
+            ankiOptionsBtn.visibility = if (showAdd) View.VISIBLE else View.GONE
             if (showAdd) {
                 ankiAddBtn.kind = if (alreadyAdded) PopupVectorIconView.Kind.CHECK else PopupVectorIconView.Kind.ADD
                 ankiAddBtn.tintColor = if (alreadyAdded && !model.layout.eInk) 0xFF4CAF50.toInt() else restingColor
                 ankiAddBtn.alpha = if (pending) 0.45f else 1f
                 ankiAddBtn.isEnabled = !pending
+
+                ankiOptionsBtn.tintColor = restingColor
+                ankiOptionsBtn.alpha = if (pending) 0.45f else 1f
+                ankiOptionsBtn.isEnabled = !pending
             }
 
             val showOpen = hasAnki && alreadyAdded && !chromeStyle.ankiOpenHidden
@@ -920,7 +927,7 @@ private class PopupVectorIconView(
     context: Context,
     initialKind: Kind,
 ) : View(context) {
-    enum class Kind { ADD, CHECK, OPEN, AUDIO }
+    enum class Kind { ADD, CHECK, OPTIONS, OPEN, AUDIO }
 
     var kind: Kind = initialKind
         set(value) {
@@ -987,6 +994,14 @@ private class PopupVectorIconView(
                 path.lineTo(9.5f * s, 17.5f * s)
                 path.lineTo(19.5f * s, 7f * s)
                 canvas.drawPath(path, strokePaint)
+            }
+            Kind.OPTIONS -> {
+                // Outlined circle with 3 horizontal dots (Material Outlined Pending)
+                canvas.drawCircle(12f * s, 12f * s, 9f * s, strokePaint)
+                val dotR = 1.35f * s
+                canvas.drawCircle(8f * s, 12f * s, dotR, fillPaint)
+                canvas.drawCircle(12f * s, 12f * s, dotR, fillPaint)
+                canvas.drawCircle(16f * s, 12f * s, dotR, fillPaint)
             }
             Kind.OPEN -> {
                 // Outlined open book (MenuBook)

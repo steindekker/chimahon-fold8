@@ -1217,9 +1217,10 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             if (forceOpen) {
                 performAnkiLookup(index, glossaryIndex, selectedDict, popupSelection, forceOpen = true)
             } else {
-                val result = results.getOrNull(index)
+                val miningFrame = directSession.frame ?: currentFrame
+                val miningResults = miningFrame?.results ?: results
+                val result = miningResults.getOrNull(index)
                 if (result != null) {
-                    val miningFrame = currentFrame
                     val baseSentence = miningFrame?.sentence ?: fullText
                     val baseOffset = result.matched
                         .takeIf { it.isNotBlank() }
@@ -1251,7 +1252,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         null
     }
     // Long-press adds instantly without opening the options sheet (identical to Hoshi Reader).
-    val onAnkiQuickAddImpl: ((Int, Int?, String?, String?) -> Unit)? = if (ankiEnabled) {
+    val onAnkiQuickAddImpl: ((Int, Int?, String?, String?) -> Unit)? = if (ankiEnabled || planBridge != null) {
         { index, glossaryIndex, selectedDict, popupSelection ->
             performAnkiLookup(index, glossaryIndex, selectedDict, popupSelection, forceOpen = false)
         }
@@ -1267,8 +1268,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         }
     }
     val onAnkiQuickAddRef = rememberUpdatedState(onAnkiQuickAddImpl)
-    val onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = remember(ankiEnabled) {
-        if (ankiEnabled) {
+    val onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = remember(ankiEnabled || planBridge != null) {
+        if (ankiEnabled || planBridge != null) {
             { a, b, c, d -> onAnkiQuickAddRef.value?.invoke(a, b, c, d) }
         } else {
             null
