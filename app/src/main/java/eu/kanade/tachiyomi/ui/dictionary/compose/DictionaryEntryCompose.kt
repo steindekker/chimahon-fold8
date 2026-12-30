@@ -568,10 +568,10 @@ fun DictionaryEntryCompose(
         NativeRenderDiagnostics.mark(profilingId, preparedPlan.profilingPlanId, "plan.ui.publish")
     }
     val reportedReadyFrameKey = remember { arrayOfNulls<String>(1) }
-    LaunchedEffect(planState, plan, frameKey) {
+    LaunchedEffect(planState, plan, frameKey, onPlanReady) {
         val current = plan
         if (current != null && current !== RenderPlan.Empty) {
-            val readyKey = frameKey.ifEmpty { "plan-${current.profilingPlanId}" }
+            val readyKey = "${frameKey.ifEmpty { "plan-${current.profilingPlanId}" }}#${System.identityHashCode(onPlanReady)}"
             if (reportedReadyFrameKey[0] != readyKey) {
                 reportedReadyFrameKey[0] = readyKey
                 planReadyCallback.value?.invoke()
