@@ -1053,25 +1053,17 @@ tasks.register<Sync>("prepareRelease") {
         into("native")
         include("*.dll", "*.so", "*.dylib")
     }
-    val systemLibmpv = if (System.getProperty("os.name").lowercase().contains("linux")) {
-        listOf("/usr/lib/libmpv.so.2", "/usr/lib/x86_64-linux-gnu/libmpv.so.2").map(::File).firstOrNull { it.exists() }
-    } else null
     from(mpvDesktopDir) {
         into("native")
-        if (systemLibmpv != null) {
-            include("libplayer.so")
-        } else {
-            include("*.dll", "*.so", "*.so.*", "*.dylib")
-        }
+        include("*.dll", "*.so", "*.so.*", "*.dylib")
     }
-    if (systemLibmpv != null) {
+    if (System.getProperty("os.name").lowercase().contains("linux")) {
         doLast {
             val nativeDir = destinationDir.resolve("native")
-            nativeDir.mkdirs()
-            for (name in listOf("libmpv.so", "libmpv.so.2")) {
-                val link = nativeDir.resolve(name).toPath()
-                if (nativeDir.resolve(name).exists() || nativeDir.resolve(name).toPath().toFile().exists()) nativeDir.resolve(name).delete()
-                ProcessBuilder("ln", "-sf", systemLibmpv.absolutePath, nativeDir.resolve(name).absolutePath).start().waitFor()
+            val libmpv2 = nativeDir.resolve("libmpv.so.2")
+            val libmpv = nativeDir.resolve("libmpv.so")
+            if (libmpv2.exists() && !libmpv.exists()) {
+                ProcessBuilder("ln", "-sf", "libmpv.so.2", libmpv.absolutePath).start().waitFor()
             }
         }
     }

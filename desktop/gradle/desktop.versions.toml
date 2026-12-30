@@ -100,7 +100,7 @@ vasm = "9.8"
 vcomposeDesktop = "1.12.2"
 # Fork release tag of aniyomi-mpv-lib: the same tag as the Android AAR; the
 # release also carries mpv-desktop-<classifier>.zip (patched libmpv + libplayer).
-vmpvDesktop = "8.1.2.mpv4"
+vmpvDesktop = "8.1.2.mpv6"
 
 [libraries]
 androidxActivityActivity = { module = "androidx.activity:activity", version.ref = "v0" }
