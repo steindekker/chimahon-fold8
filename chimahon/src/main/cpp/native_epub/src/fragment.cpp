@@ -167,7 +167,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
         if (bit == buckets.end()) continue;
         for (const std::size_t u : bit->second) {
           const auto& unit = units[u];
-          if (start <= unit.end + 0.5 && end >= unit.start - 0.5 &&
+          if (start < unit.end - 0.5 && end > unit.start + 0.5 &&
               (image.is_inline || unit.fragments.size() <= 8)) {
             const double overlap = std::min(end, unit.end) - std::max(start, unit.start);
             const bool same_block = (image.block >= 0 && unit.block == image.block);
@@ -202,20 +202,17 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     }
   }
 
+  // Reading-order start edge: in vertical-rl columns/images flow right-to-left,
+  // so every unit's reading start is its right edge (u.end), keeping wide images
+  // and narrow text columns strictly monotonic without midpoint inversions.
   auto sort_key = [&](const Unit& u) {
-    return (vertical && !u.images.empty() && u.fragments.empty())
-               ? u.start + unit_size(u) * 0.5
-               : u.start;
+    return (vertical && rtl) ? u.end : u.start;
   };
   std::sort(units.begin(), units.end(), [&](const Unit& a, const Unit& b) {
     const double ka = sort_key(a), kb = sort_key(b);
-    if (ka != kb) {
+    if (std::abs(ka - kb) > 0.5) {
       if (vertical && rtl) return ka > kb;
       return ka < kb;
-    }
-    if (a.end != b.end) {
-      if (vertical && rtl) return a.end > b.end;
-      return a.end < b.end;
     }
     return a.order < b.order;
   });
@@ -397,8 +394,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       }
     }
 
-    if (has_content && size <= page_size &&
-        cursor + gap + size > page_size + 1e-6) {
+    if (has_content && cursor + gap + size > page_size + 1e-6) {
       flush();
       gap = 0;
     }
@@ -563,7 +559,11 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   // Center standalone single-image pages (covers, full-page illustrations)
   // within the page bounds after flow fragmentation.
   for (auto& pg : pages) {
-    if (pg.fragments.empty() && pg.boxes.empty() &&
+    bool has_visible_text = false;
+    for (const auto& f : pg.fragments) {
+      if (!is_whitespace_fragment(f.text)) { has_visible_text = true; break; }
+    }
+    if (!has_visible_text && pg.boxes.empty() &&
         pg.images.size() == 1 && !pg.images[0].is_inline) {
       auto& im = pg.images[0];
       if (!vertical) {
@@ -581,6 +581,157 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   }
 
   return pages;
+}
+
+std::vector<LayoutResult> tile_continuous(LayoutResult flow, bool vertical, bool rtl,
+                                          double page_width, double page_height) {
+  const double page_size = vertical ? page_width : page_height;
+  if (page_size <= 0) return {flow};
+
+  double origin_min = std::numeric_limits<double>::max();
+  double origin_max = std::numeric_limits<double>::lowest();
+  auto include_span = [&](double s, double e) {
+    if (!std::isfinite(s) || !std::isfinite(e) || e <= s) return;
+    if (s < origin_min) origin_min = s;
+    if (e > origin_max) origin_max = e;
+  };
+  for (const auto& f : flow.fragments) {
+    const double s = vertical ? f.bounds.x : f.bounds.y;
+    const double e = s + (vertical ? f.bounds.width : f.bounds.height);
+    include_span(s, e);
+  }
+  for (const auto& im : flow.images) {
+    const double s = vertical ? im.bounds.x : im.bounds.y;
+    const double e = s + (vertical ? im.bounds.width : im.bounds.height);
+    include_span(s, e);
+  }
+  for (const auto& bx : flow.boxes) {
+    const double s = vertical ? bx.rect.x : bx.rect.y;
+    const double e = s + (vertical ? bx.rect.width : bx.rect.height);
+    include_span(s, e);
+  }
+  if (origin_min >= origin_max) {
+    LayoutResult empty;
+    empty.diagnostics = std::move(flow.diagnostics);
+    return {std::move(empty)};
+  }
+
+  const double total_extent = std::max(0.0, origin_max - origin_min);
+  const std::size_t num_tiles = std::max<std::size_t>(
+      1, static_cast<std::size_t>(std::ceil((total_extent - 1e-6) / page_size)));
+  std::vector<LayoutResult> tiles(num_tiles);
+  tiles[0].diagnostics = std::move(flow.diagnostics);
+
+  auto to_strip = [&](double s, double e, double& ps, double& pe) {
+    if (vertical && rtl) {
+      ps = std::max(0.0, origin_max - e);
+      pe = std::max(ps, origin_max - s);
+    } else {
+      ps = std::max(0.0, s - origin_min);
+      pe = std::max(ps, e - origin_min);
+    }
+  };
+  auto tile_delta = [&](std::size_t t) -> double {
+    if (vertical && rtl) return page_width - origin_max + double(t) * page_size;
+    return -origin_min - double(t) * page_size;
+  };
+  auto tile_range = [&](double ps, double pe, std::size_t& t0, std::size_t& t1) {
+    const long long i0 = static_cast<long long>(std::floor(ps / page_size));
+    const long long i1 = static_cast<long long>(std::floor(std::max(ps, pe - 1e-6) / page_size));
+    t0 = static_cast<std::size_t>(std::clamp<long long>(i0, 0, static_cast<long long>(num_tiles) - 1));
+    t1 = static_cast<std::size_t>(std::clamp<long long>(i1, 0, static_cast<long long>(num_tiles) - 1));
+  };
+
+  // Track original-to-tile fragment indices only for fragments placed on each tile.
+  std::vector<std::unordered_map<std::size_t, std::size_t>> frag_maps(num_tiles);
+  for (std::size_t idx = 0; idx < flow.fragments.size(); ++idx) {
+    const auto& f = flow.fragments[idx];
+    const double s = vertical ? f.bounds.x : f.bounds.y;
+    const double e = s + (vertical ? f.bounds.width : f.bounds.height);
+    double ps = 0, pe = 0;
+    to_strip(s, e, ps, pe);
+    std::size_t t0 = 0, t1 = 0;
+    tile_range(ps, pe, t0, t1);
+    for (std::size_t t = t0; t <= t1; ++t) {
+      const double delta = tile_delta(t);
+      Fragment copy = f;
+      if (vertical) {
+        copy.bounds.x += delta;
+        for (auto& g : copy.glyphs) g.pen_x += delta;
+      } else {
+        copy.bounds.y += delta;
+        for (auto& g : copy.glyphs) g.baseline_y += delta;
+      }
+      frag_maps[t].emplace(idx, tiles[t].fragments.size());
+      tiles[t].fragments.push_back(std::move(copy));
+    }
+  }
+  for (std::size_t t = 0; t < num_tiles; ++t) {
+    const auto& fmap = frag_maps[t];
+    for (auto& f : tiles[t].fragments) {
+      if (!f.ruby || !f.base_fragment) continue;
+      auto it = fmap.find(*f.base_fragment);
+      if (it == fmap.end()) f.base_fragment.reset();
+      else f.base_fragment = it->second;
+    }
+  }
+
+  for (const auto& im : flow.images) {
+    const double s = vertical ? im.bounds.x : im.bounds.y;
+    const double e = s + (vertical ? im.bounds.width : im.bounds.height);
+    double ps = 0, pe = 0;
+    to_strip(s, e, ps, pe);
+    std::size_t t0 = 0, t1 = 0;
+    tile_range(ps, pe, t0, t1);
+    for (std::size_t t = t0; t <= t1; ++t) {
+      const double delta = tile_delta(t);
+      ImagePlacement copy = im;
+      if (vertical) copy.bounds.x += delta;
+      else copy.bounds.y += delta;
+      tiles[t].images.push_back(std::move(copy));
+    }
+  }
+
+  for (const auto& bx : flow.boxes) {
+    const double s = vertical ? bx.rect.x : bx.rect.y;
+    const double e = s + (vertical ? bx.rect.width : bx.rect.height);
+    double ps = 0, pe = 0;
+    to_strip(s, e, ps, pe);
+    std::size_t t0 = 0, t1 = 0;
+    tile_range(ps, pe, t0, t1);
+    for (std::size_t t = t0; t <= t1; ++t) {
+      const double delta = tile_delta(t);
+      Box copy = bx;
+      if (vertical) copy.rect.x += delta;
+      else copy.rect.y += delta;
+      tiles[t].boxes.push_back(std::move(copy));
+    }
+  }
+
+  for (const auto& anchor : flow.anchors) {
+    const double axis = vertical ? anchor.point.x : anchor.point.y;
+    double ps = 0, pe = 0;
+    to_strip(axis, axis, ps, pe);
+    std::size_t t0 = 0, t1 = 0;
+    tile_range(ps, pe, t0, t1);
+    const double delta = tile_delta(t0);
+    Anchor copy = anchor;
+    if (vertical) copy.point.x += delta;
+    else copy.point.y += delta;
+    tiles[t0].anchors.push_back(std::move(copy));
+  }
+
+  // Center standalone single-image chapters (covers, color spreads).
+  if (num_tiles == 1 && tiles[0].fragments.empty() && tiles[0].boxes.empty() &&
+      tiles[0].images.size() == 1 && !tiles[0].images[0].is_inline) {
+    auto& im = tiles[0].images[0];
+    if (page_width > 0 && im.bounds.width < page_width - 1.0)
+      im.bounds.x = (page_width - im.bounds.width) * 0.5;
+    if (page_height > 0 && im.bounds.height < page_height - 1.0)
+      im.bounds.y = (page_height - im.bounds.height) * 0.5;
+  }
+
+  return tiles;
 }
 
 } // namespace epub

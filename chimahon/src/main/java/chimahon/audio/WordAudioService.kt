@@ -45,11 +45,11 @@ class WordAudioService(
     /**
      * Scans all enabled sources in priority order to find audio for a term.
      */
-    suspend fun findWordAudio(term: String, reading: String): List<WordAudioResult> = withContext(Dispatchers.IO) {
+    suspend fun findWordAudio(term: String, reading: String, sourceId: String? = null): List<WordAudioResult> = withContext(Dispatchers.IO) {
         if (!preferences.wordAudioEnabled().get()) return@withContext emptyList()
 
         val results = mutableListOf<WordAudioResult>()
-        val sources = getEnabledSources()
+        val sources = getEnabledSources().forPlayback(sourceId)
 
         for (source in sources) {
             try {
@@ -118,7 +118,8 @@ class WordAudioService(
         return hasSharedHoshiAudio()
     }
 
-    private fun getEnabledSources(): List<WordAudioSource> {
+    @Synchronized
+    fun getEnabledSources(): List<WordAudioSource> {
         val raw = preferences.wordAudioSources().get()
         if (raw != cachedSourcesRaw || cachedSources == null) {
             cachedSources = try {
@@ -128,7 +129,11 @@ class WordAudioService(
             }
             cachedSourcesRaw = raw
         }
-        val sources = cachedSources!!
+        val sources = if (preferences.wordAudioSources().isSet()) {
+            cachedSources!!
+        } else {
+            PronunciationSources.defaults(preferences.wordAudioLanguage())
+        }
 
         val localEnabled = isLocalAudioEffectivelyEnabled()
         val finalSources = sources.toMutableList()
@@ -181,6 +186,12 @@ class WordAudioService(
     }
 
     private suspend fun fetchOnlineAudio(term: String, reading: String, source: WordAudioSource): List<WordAudioResult> {
+        if (PronunciationSources.isPreset(source)) {
+            return PronunciationSources.resolve(source, term, reading) { query ->
+                val request = query.newBuilder().header("User-Agent", "Chimahon/1.0 (https://github.com/Chimahon/chimahon)").build()
+                network.client.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
+            }.map { WordAudioResult(source.name, it, source) }
+        }
         val url = source.url
             .replace("{term}", term)
             .replace("{reading}", reading)
@@ -259,3 +270,6 @@ class WordAudioService(
         }
     }
 }
+
+internal fun List<WordAudioSource>.forPlayback(sourceId: String?): List<WordAudioSource> =
+    if (sourceId == null) this else filter { it.id == sourceId }

@@ -381,6 +381,22 @@ class AppModule(val app: Application) : InjektModule {
         }
 
         addSingletonFactory { GoogleDriveService(app) }
+        addSingletonFactory<chimahon.sync.drive.DriveTransport> {
+            chimahon.sync.drive.DriveRestClient(app, get<NetworkHelper>().client, get())
+        }
+        addSingletonFactory<chimahon.sync.drive.DriveSyncStore> { chimahon.sync.drive.DriveSyncLocalStore(app, get(), get(), get(), get(), get(), get()) }
+        addSingletonFactory {
+            chimahon.sync.drive.DriveSyncEngine(
+                transport = get(),
+                localStore = get(),
+                syncPreferences = get(),
+                protoBuf = get(),
+                legacyBackupImporter = { legacyBytes, syncSettings ->
+                    eu.kanade.tachiyomi.data.sync.SyncManager(app).importLegacyDriveBackup(legacyBytes, syncSettings)
+                },
+            )
+        }
+        addSingletonFactory { chimahon.sync.drive.DriveSyncDebouncer(get(), get()) }
 
         addSingletonFactory { chimahon.novel.sync.ttu.TtuOAuthManager(app) }
         addSingletonFactory { chimahon.novel.sync.ttu.SyncSettingsRepository(app) }

@@ -477,6 +477,9 @@ private val markerSections = listOf(
             Marker.URL,
             Marker.MEDIA_NAME,
             Marker.CHAPTER,
+            Marker.PAGE,
+            Marker.PAGE_COUNT,
+            Marker.PROGRESS,
             Marker.MEDIA,
         ),
     ),
@@ -526,6 +529,9 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.SCREENSHOT -> "${prefix}Screenshot"
         Marker.COVER -> "${prefix}Book Cover"
         Marker.MEDIA_NAME -> "${prefix}Media Name"
+        Marker.PAGE -> "${prefix}Page"
+        Marker.PAGE_COUNT -> "${prefix}Page Count"
+        Marker.PROGRESS -> "${prefix}Reading Progress"
         Marker.CHAPTER -> "${prefix}Chapter"
         Marker.MEDIA -> "${prefix}Media"
         Marker.SINGLE_GLOSSARY -> "${prefix}Single Glossary ▸"
@@ -3370,10 +3376,16 @@ object SettingsDictionaryScreen : SearchableSettings {
                                             onClick = { onToggleMarker("{${Marker.SINGLE_GLOSSARY}-all}") },
                                             compact = true,
                                         )
+                                        val pickerContext = LocalContext.current
                                         visibleDictionaryNames.forEach { dictName ->
+                                            val displayTitle = remember(dictName) {
+                                                getDictionaryTitle(pickerContext, dictName)
+                                            }
+                                            // Yomitan parity: single-glossary uses the real dictionary
+                                            // name, while custom display names are purely UI labels.
                                             val markerText = "{${Marker.SINGLE_GLOSSARY}-$dictName}"
                                             MarkerPickerRow(
-                                                label = dictName,
+                                                label = displayTitle,
                                                 markerText = markerText,
                                                 selected = fieldValue.contains(markerText),
                                                 onClick = { onToggleMarker(markerText) },
@@ -3475,7 +3487,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val sharedHoshiPackage = sharedAudioInfo.second
         val effectiveLocalEnabled = if (prefs.wordAudioLocalEnabled().isSet()) localEnabled else sharedAudioAvailable
 
-        val sources = remember(rawSources) {
+        val language = prefs.wordAudioLanguage()
+        val sources = remember(rawSources, language, prefs.wordAudioSources().isSet()) {
+            if (!prefs.wordAudioSources().isSet()) return@remember chimahon.audio.PronunciationSources.defaults(language)
             try {
                 json.decodeFromString<List<chimahon.audio.WordAudioSource>>(rawSources)
             } catch (e: Exception) {
@@ -3726,6 +3740,10 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Text("Online Sources", style = MaterialTheme.typography.titleMedium)
 
+                            Text("Playing a word sends it to the enabled providers in order.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { prefs.wordAudioSources().delete() }) {
+                                Text("Restore defaults for $language")
+                            }
                             // Sources List
                             sources.forEachIndexed { index, source ->
                                 Row(

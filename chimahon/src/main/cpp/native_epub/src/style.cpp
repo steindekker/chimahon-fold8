@@ -59,6 +59,7 @@ enum class PropId : std::uint8_t {
   WordSpacing,
   TextAlign,
   TextDecoration,
+  TextTransform,
   VerticalAlign,
   EmphasisStyle,
   EmphasisColor,
@@ -222,6 +223,7 @@ PropId map_longhand_prop(std::string_view k) {
   if (k == "word-spacing") return PropId::WordSpacing;
   if (k == "text-align") return PropId::TextAlign;
   if (k == "text-decoration" || k == "text-decoration-line") return PropId::TextDecoration;
+  if (k == "text-transform") return PropId::TextTransform;
   if (k == "vertical-align") return PropId::VerticalAlign;
   if (k == "text-emphasis-style" || k == "-webkit-text-emphasis-style" || k == "-epub-text-emphasis-style") return PropId::EmphasisStyle;
   if (k == "text-emphasis-color" || k == "-webkit-text-emphasis-color" || k == "-epub-text-emphasis-color") return PropId::EmphasisColor;
@@ -996,7 +998,8 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
         double n = 0;
         std::size_t used = 0;
         if (parse_double_prefix(tv, n, used)) {
-          c.line_height = (used == tv.size() && c.font_size > 0) ? n : number(tv, c.font_size) / c.font_size;
+          if (used == tv.size()) c.line_height = std::max(0.0, n);
+          else c.line_height = c.font_size > 0 ? std::max(0.0, number(tv, c.font_size) / c.font_size) : 0;
         } else {
           c.line_height = 0;
         }
@@ -1046,12 +1049,19 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
                      iequals(tv, "right") ? 2 : iequals(tv, "left") ? 0 :
                      iequals(tv, "start") ? (c.direction ? 2 : 0) :
                      iequals(tv, "end") ? (c.direction ? 0 : 2) : 0;
+      c.text_align_set = true;
       break;
     case PropId::TextDecoration:
       c.text_decoration = 0;
       if (icontains(tv, "underline")) c.text_decoration |= 1;
       if (icontains(tv, "overline")) c.text_decoration |= 2;
       if (icontains(tv, "line-through")) c.text_decoration |= 4;
+      break;
+    case PropId::TextTransform:
+      c.text_transform = iequals(tv, "uppercase") ? 1
+          : iequals(tv, "lowercase") ? 2
+          : iequals(tv, "capitalize") ? 3
+          : 0;
       break;
     case PropId::VerticalAlign:
       c.vertical_align = iequals(tv, "super") ? 1 : iequals(tv, "sub") ? 2 :
@@ -1154,6 +1164,13 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
             if (icontains(segs[0], "to ")) {
               to_top = icontains(segs[0], "top");
               idx = 1;
+            } else {
+              // Skip leading angle tokens (e.g. `180deg`, `135deg`, `0.5turn`, `2rad`, `100grad`).
+              const std::string_view s0 = trim_view(segs[0]);
+              if (icontains(s0, "deg") || icontains(s0, "rad") || icontains(s0, "grad") || icontains(s0, "turn")) {
+                to_top = false;
+                idx = 1;
+              }
             }
             if (idx + 1 < segs.size()) {
               const auto toks1 = split_tokens_view(segs[idx]);
@@ -1274,12 +1291,14 @@ inline ComputedStyle inherit_style(const ComputedStyle& parent) {
   c.letter_spacing = parent.letter_spacing;
   c.word_spacing = parent.word_spacing;
   c.text_align = parent.text_align;
+  c.text_align_set = parent.text_align_set;
   c.text_combine_upright = parent.text_combine_upright;
   c.word_break = parent.word_break;
   c.overflow_wrap = parent.overflow_wrap;
   c.hyphens = parent.hyphens;
   c.white_space = parent.white_space;
   c.text_decoration = parent.text_decoration;
+  c.text_transform = parent.text_transform;
   c.emphasis_style = parent.emphasis_style;
   c.emphasis_color = parent.emphasis_color_set ? parent.emphasis_color : parent.color;
   c.emphasis_color_set = parent.emphasis_color_set;
@@ -1318,6 +1337,21 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
     else if (iequals(dir_raw, "auto")) {
       const int strong = first_strong_direction(n);
       if (strong >= 0) c.direction = strong;
+    }
+  } else {
+    // BCP-47 RTL language fallback when `dir` is omitted (e.g. Arabic/Hebrew
+    // EPUBs that declare xml:lang="ar" on <html> without dir="rtl").
+    std::string_view lang_raw = trim_view(n.attr_view("xml:lang"));
+    if (lang_raw.empty()) lang_raw = trim_view(n.attr_view("lang"));
+    if (!lang_raw.empty()) {
+      const auto dash = lang_raw.find_first_of("-_");
+      const std::string_view primary = dash == std::string_view::npos ? lang_raw : lang_raw.substr(0, dash);
+      if (iequals(primary, "ar") || iequals(primary, "he") || iequals(primary, "iw") ||
+          iequals(primary, "fa") || iequals(primary, "ur") || iequals(primary, "yi") ||
+          iequals(primary, "ji") || iequals(primary, "ps") || iequals(primary, "sd") ||
+          iequals(primary, "dv")) {
+        c.direction = 1;
+      }
     }
   }
 
@@ -1451,12 +1485,50 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
       apply_decl(c, PropId::Direction, chosen[static_cast<std::size_t>(PropId::Direction)].value, parent.font_size);
     if (chosen[static_cast<std::size_t>(PropId::Color)].set)
       apply_decl(c, PropId::Color, chosen[static_cast<std::size_t>(PropId::Color)].value, parent.font_size);
+
+    // Resolve logical margin/padding properties into their physical slots
+    // using CSS cascade priority (!important, specificity, source order) so
+    // lower-priority physical declarations (e.g. inline style="margin:0" or
+    // stylesheet margin-bottom:0) cannot overwrite higher-priority logical
+    // rules (e.g. !important margin-block-end for paragraph spacing).
+    auto merge_logical = [&](PropId logical_prop, PropId physical_prop) {
+      const auto& lslot = chosen[static_cast<std::size_t>(logical_prop)];
+      if (!lslot.set) return;
+      const std::size_t pidx = static_cast<std::size_t>(physical_prop);
+      auto& pslot = chosen[pidx];
+      if (!pslot.set) {
+        pslot = lslot;
+        touched[touched_count++] = static_cast<std::uint8_t>(pidx);
+      } else if (std::tuple{pslot.important, pslot.a, pslot.b, pslot.c, pslot.seq} <
+                 std::tuple{lslot.important, lslot.a, lslot.b, lslot.c, lslot.seq}) {
+        pslot = lslot;
+      }
+    };
+    const bool v_rl = c.writing == WritingMode::vertical_rl;
+    const bool v_lr = c.writing == WritingMode::vertical_lr;
+    const bool rtl = c.direction != 0;
+    merge_logical(PropId::MarginBlockStart, v_rl ? PropId::MarginRight : (v_lr ? PropId::MarginLeft : PropId::MarginTop));
+    merge_logical(PropId::MarginBlockEnd, v_rl ? PropId::MarginLeft : (v_lr ? PropId::MarginRight : PropId::MarginBottom));
+    merge_logical(PropId::MarginInlineStart, v_lr ? PropId::MarginLeft : (v_rl ? PropId::MarginTop : (rtl ? PropId::MarginRight : PropId::MarginLeft)));
+    merge_logical(PropId::MarginInlineEnd, v_lr ? PropId::MarginRight : (v_rl ? PropId::MarginBottom : (rtl ? PropId::MarginLeft : PropId::MarginRight)));
+    merge_logical(PropId::PaddingBlockStart, v_rl ? PropId::PaddingRight : (v_lr ? PropId::PaddingLeft : PropId::PaddingTop));
+    merge_logical(PropId::PaddingBlockEnd, v_rl ? PropId::PaddingLeft : (v_lr ? PropId::PaddingRight : PropId::PaddingBottom));
+    merge_logical(PropId::PaddingInlineStart, v_rl ? PropId::PaddingTop : (rtl && !v_lr ? PropId::PaddingRight : PropId::PaddingLeft));
+    merge_logical(PropId::PaddingInlineEnd, v_rl ? PropId::PaddingBottom : (rtl && !v_lr ? PropId::PaddingLeft : PropId::PaddingRight));
+
     for (int ti = 0; ti < touched_count; ++ti) {
       const PropId prop = static_cast<PropId>(touched[ti]);
-      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction || prop == PropId::Color) continue;
+      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction || prop == PropId::Color ||
+          prop == PropId::MarginBlockStart || prop == PropId::MarginBlockEnd ||
+          prop == PropId::MarginInlineStart || prop == PropId::MarginInlineEnd ||
+          prop == PropId::PaddingBlockStart || prop == PropId::PaddingBlockEnd ||
+          prop == PropId::PaddingInlineStart || prop == PropId::PaddingInlineEnd) continue;
       apply_decl(c, prop, chosen[touched[ti]].value, parent.font_size);
     }
   }
+  // CSS Text Module Level 3 §7.1: initial `text-align` is `start`, which
+  // resolves to physical right in `direction: rtl` and physical left in LTR.
+  if (!c.text_align_set) c.text_align = c.direction ? 2 : 0;
 
   if (c.border_left_color_current) c.border_left_color = c.color;
   if (c.border_right_color_current) c.border_right_color = c.color;

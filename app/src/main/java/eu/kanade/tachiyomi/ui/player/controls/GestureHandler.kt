@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -88,6 +89,23 @@ import kotlin.math.abs
 
 private const val SUBTITLE_SWIPE_TIME_LIMIT_MILLIS = 500L
 private const val SUBTITLE_SWIPE_DOMINANCE_RATIO = 1.2f
+private const val HOLD_SPEED_MULTIPLIER = 2.0
+
+internal fun isRightSideHoldZone(x: Float, width: Int): Boolean =
+    width > 0 && x >= width / 2f
+
+internal fun shouldContinueDoubleTapSeek(
+    isSeekingForwards: Boolean,
+    x: Float,
+    width: Int,
+): Boolean {
+    if (width <= 0) return false
+    return if (isSeekingForwards) {
+        x > width * 3f / 5f
+    } else {
+        x < width * 2f / 5f
+    }
+}
 
 internal enum class SubtitleSwipeAction {
     ToggleVisibility,
@@ -159,6 +177,16 @@ fun GestureHandler(
     val preciseSeeking by gesturePreferences.playerSmoothSeek().collectAsState()
     val showSeekbar by gesturePreferences.showSeekBar().collectAsState()
     var isLongPressing by remember { mutableStateOf(false) }
+    var holdSpeedRestoreTo by remember { mutableStateOf<Double?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            holdSpeedRestoreTo?.let { previousSpeed ->
+                holdSpeedRestoreTo = null
+                MPVLib.setPropertyDouble("speed", previousSpeed)
+                viewModel.playerUpdate.update { PlayerUpdates.None }
+            }
+        }
+    }
     val currentVolume by viewModel.currentVolume.collectAsState()
     val currentMPVVolume by viewModel.currentMPVVolume.collectAsState()
     val currentBrightness by viewModel.currentBrightness.collectAsState()
@@ -177,7 +205,6 @@ fun GestureHandler(
             .onSizeChanged { subtitleViewport = it }
             .pointerInput(Unit) {
                 coroutineScope {
-                    val originalSpeed = viewModel.playbackSpeed.value
                     var pendingSingleTap: Job? = null
                     var lastTapAt = 0L
                     var lastTapX = 0f
@@ -291,27 +318,34 @@ fun GestureHandler(
                                 !areControlsLocked &&
                                 !viewModel.controlsShown.value &&
                                 it.y <= size.height * pauseAreaHeight / 100f
-                            if (!isTapTopAreaPress && !areControlsLocked && isDoubleTapSeeking && seekAmount != 0) {
-                                if (it.x > size.width * 3 / 5) {
-                                    if (!isSeekingForwards) viewModel.updateSeekAmount(0)
+                            val isContinuingDoubleTapSeek = !isTapTopAreaPress &&
+                                !areControlsLocked &&
+                                isDoubleTapSeeking &&
+                                seekAmount != 0 &&
+                                shouldContinueDoubleTapSeek(isSeekingForwards, it.x, size.width)
+                            if (isContinuingDoubleTapSeek) {
+                                if (isSeekingForwards) {
                                     viewModel.handleRightDoubleTap()
-                                } else if (it.x < size.width * 2 / 5) {
-                                    if (isSeekingForwards) viewModel.updateSeekAmount(0)
-                                    viewModel.handleLeftDoubleTap()
                                 } else {
-                                    viewModel.handleCenterDoubleTap()
+                                    viewModel.handleLeftDoubleTap()
                                 }
-                            } else {
+                            } else if (isDoubleTapSeeking) {
                                 isDoubleTapSeeking = false
+                                viewModel.updateSeekAmount(0)
+                                viewModel.updateSeekText(null)
                             }
                             interactionSource.emit(press)
-                            tryAwaitRelease()
-                            if (isLongPressing) {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                holdSpeedRestoreTo?.let { previousSpeed ->
+                                    holdSpeedRestoreTo = null
+                                    MPVLib.setPropertyDouble("speed", previousSpeed)
+                                    viewModel.playerUpdate.update { PlayerUpdates.None }
+                                }
                                 isLongPressing = false
-                                MPVLib.setPropertyDouble("speed", originalSpeed.toDouble())
-                                viewModel.playerUpdate.update { PlayerUpdates.None }
+                                interactionSource.emit(PressInteraction.Release(press))
                             }
-                            interactionSource.emit(PressInteraction.Release(press))
                         },
                         onLongPress = {
                             pendingSingleTap?.cancel()
@@ -321,8 +355,7 @@ fun GestureHandler(
                                 return@detectTapGestures
                             }
                             if (areControlsLocked) return@detectTapGestures
-                            if (!isLongPressing) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (!isLongPressing && holdSpeedRestoreTo == null) {
                                 if (subtitleLongPress(
                                         it.x,
                                         it.y,
@@ -330,8 +363,21 @@ fun GestureHandler(
                                         subtitleViewport.height,
                                     )
                                 ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     return@detectTapGestures
                                 }
+                                if (isRightSideHoldZone(it.x, size.width)) {
+                                    if (!viewModel.paused.value) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val previousSpeed = MPVLib.getPropertyDouble("speed")
+                                            ?: viewModel.playbackSpeed.value.toDouble()
+                                        holdSpeedRestoreTo = previousSpeed
+                                        MPVLib.setPropertyDouble("speed", HOLD_SPEED_MULTIPLIER)
+                                        viewModel.playerUpdate.update { PlayerUpdates.DoubleSpeed }
+                                    }
+                                    return@detectTapGestures
+                                }
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (controlsOnLongTapOnly()) {
                                     if (viewModel.controlsShown.value) {
                                         viewModel.hideControls()
@@ -361,11 +407,13 @@ fun GestureHandler(
                 var totalDragY = 0f
                 detectDragGestures(
                     onDragStart = {
+                        if (holdSpeedRestoreTo != null) return@detectDragGestures
                         startedAt = SystemClock.uptimeMillis()
                         totalDragX = 0f
                         totalDragY = 0f
                     },
                     onDragEnd = {
+                        if (holdSpeedRestoreTo != null) return@detectDragGestures
                         if (SystemClock.uptimeMillis() - startedAt > SUBTITLE_SWIPE_TIME_LIMIT_MILLIS) {
                             return@detectDragGestures
                         }
@@ -397,17 +445,20 @@ fun GestureHandler(
                 var wasPlayerAlreadyPause = false
                 detectHorizontalDragGestures(
                     onDragStart = {
+                        if (holdSpeedRestoreTo != null) return@detectHorizontalDragGestures
                         startingPosition = position.toInt()
                         startingX = it.x
                         wasPlayerAlreadyPause = viewModel.paused.value
                         viewModel.pause()
                     },
                     onDragEnd = {
+                        if (holdSpeedRestoreTo != null) return@detectHorizontalDragGestures
                         viewModel.gestureSeekAmount.update { null }
                         viewModel.hideSeekBar()
                         if (!wasPlayerAlreadyPause) viewModel.unpause()
                     },
                 ) { change, dragAmount ->
+                    if (holdSpeedRestoreTo != null) return@detectHorizontalDragGestures
                     if (position <= 0f && dragAmount < 0) return@detectHorizontalDragGestures
                     if (position >= duration && dragAmount > 0) return@detectHorizontalDragGestures
                     calculateNewHorizontalGestureValue(startingPosition, startingX, change.position.x, 0.15f).let {
@@ -449,6 +500,7 @@ fun GestureHandler(
                 detectVerticalDragGestures(
                     onDragEnd = { startingY = 0f },
                     onDragStart = {
+                        if (holdSpeedRestoreTo != null) return@detectVerticalDragGestures
                         startingY = 0f
                         mpvVolumeStartingY = 0f
                         originalVolume = currentVolume
@@ -456,6 +508,7 @@ fun GestureHandler(
                         originalBrightness = currentBrightness
                     },
                 ) { change, amount ->
+                    if (holdSpeedRestoreTo != null) return@detectVerticalDragGestures
                     val changeVolume: () -> Unit = {
                         if (isIncreasingVolumeBoost(amount) || isDecreasingVolumeBoost(amount)) {
                             if (mpvVolumeStartingY == 0f) {
