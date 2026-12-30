@@ -1442,6 +1442,7 @@ private fun KanjiEntryCard(
             text = kanji.character,
             color = onBg,
             fontSize = (fontSize * 7).sp,
+            lineHeight = (fontSize * 8).sp,
             fontWeight = FontWeight.Normal,
             fontFamily = glyphFamily,
             modifier = Modifier.padding(bottom = 6.dp),

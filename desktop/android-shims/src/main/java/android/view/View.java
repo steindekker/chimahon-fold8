@@ -189,7 +189,7 @@ public class View {
         requestLayout();
         invalidate();
     }
-    public boolean isShown() { return visibility == VISIBLE; }
+    public boolean isShown() { return visibility == VISIBLE && (parentGroup == null || parentGroup.isShown()); }
     public boolean getKeepScreenOn() { return keepScreenOn; }
     public void setKeepScreenOn(boolean keepScreenOn) { this.keepScreenOn = keepScreenOn; }
     private int id = NO_ID;
@@ -385,7 +385,13 @@ public class View {
     }
 
     public boolean onTouchEvent(MotionEvent event) {
-        return false;
+        if (clickListener == null) return false;
+        if (event.getActionMasked() == MotionEvent.ACTION_UP
+                && event.getX() >= 0 && event.getX() < getWidth()
+                && event.getY() >= 0 && event.getY() < getHeight()) {
+            performClick();
+        }
+        return true;
     }
 
     public boolean dispatchTouchEvent(MotionEvent event) {
