@@ -386,6 +386,10 @@ private fun buildCondensedCueLookupRequest(
 ): SubtitleLookupRequest? {
     val layout = textLayoutResult ?: return null
     if (cue.text.isEmpty()) return null
+    val lineIndex = layout.getLineForVerticalPosition(localOffset.y)
+    if (lineIndex !in 0 until layout.lineCount) return null
+    if (localOffset.y < layout.getLineTop(lineIndex) || localOffset.y > layout.getLineBottom(lineIndex)) return null
+    if (localOffset.x < layout.getLineLeft(lineIndex) || localOffset.x > layout.getLineRight(lineIndex)) return null
     val rawOffset = layout.getOffsetForPosition(localOffset).coerceIn(0, cue.text.lastIndex)
     val startOffset = when {
         isLookupStartChar(cue.text[rawOffset]) -> rawOffset
