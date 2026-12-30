@@ -65,11 +65,22 @@ private const val GL_RGBA8 = 0x8058
  */
 internal class MpvGlSurfaceController(
     private val onReadyChanged: (Boolean) -> Unit,
+    private val onInitFailed: (String) -> Unit = {},
 ) {
     private var skiaLayer: SkiaLayer? = null
     private var directContext: DirectContext? = null
     private var initialized = false
     private var initFailed = false
+    private var missingContextFrames = 0
+
+    private fun failInit(reason: String) {
+        if (initFailed) return
+        initFailed = true
+        System.err.println("[mpv-render] $reason")
+        SwingUtilities.invokeLater {
+            if (!disposed.get()) onInitFailed(reason)
+        }
+    }
     private var skiaImage: Image? = null
     private var texWidth = 0
     private var texHeight = 0
@@ -117,17 +128,29 @@ internal class MpvGlSurfaceController(
     fun drawFrame(canvas: org.jetbrains.skia.Canvas, width: Int, height: Int) {
         if (disposed.get() || initFailed || width <= 0 || height <= 0) return
         if (!MpvRenderBridge.isAvailable) {
-            initFailed = true
+            failInit("MpvRenderBridge unavailable")
             return
         }
-        val (_, ctx) = resolveSkiaContext() ?: return
-        if (!MpvRenderBridge.nativeHasCurrentGlContext()) return
+        val resolvedCtx = resolveSkiaContext()
+        if (resolvedCtx == null) {
+            if (++missingContextFrames >= 3) {
+                failInit("Could not resolve Skiko DirectContext")
+            }
+            return
+        }
+        val (_, ctx) = resolvedCtx
+        if (!MpvRenderBridge.nativeHasCurrentGlContext()) {
+            if (++missingContextFrames >= 3) {
+                failInit("No current GLX context in Skiko draw pass")
+            }
+            return
+        }
+        missingContextFrames = 0
 
         if (!initialized) {
             val rc = MpvRenderBridge.nativeInit()
             if (rc != 0) {
-                System.err.println("[mpv-render] nativeInit failed with rc=$rc")
-                initFailed = true
+                failInit("nativeInit failed with rc=$rc")
                 return
             }
             initialized = true

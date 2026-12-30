@@ -548,11 +548,17 @@ fun DesktopPlayerScreen(
     var frozenFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var frozenGeometries by remember { mutableStateOf<List<Pair<String, NativeSubtitleGeometry>>>(emptyList()) }
 
-    val useGlRender = remember { MpvRenderBridge.isAvailable }
+    var useGlRender by remember { mutableStateOf(MpvRenderBridge.isAvailable) }
     var mpvInitialized by remember { mutableStateOf(false) }
     var canvasReady by remember { mutableStateOf(false) }
     val glSurfaceController = remember {
-        MpvGlSurfaceController(onReadyChanged = { ready -> canvasReady = ready })
+        MpvGlSurfaceController(
+            onReadyChanged = { ready -> canvasReady = ready },
+            onInitFailed = { reason ->
+                System.err.println("[desktop-player] GL render unavailable ($reason); falling back to SwingPanel embed")
+                useGlRender = false
+            },
+        )
     }
     var pendingPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
     var currentPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
@@ -1780,6 +1786,13 @@ fun DesktopPlayerScreen(
         }.onFailure { err ->
             loadingMessage = null
             errorMessage = err.message ?: "Failed to load episode."
+        }
+    }
+
+    // If GL render fell back to SwingPanel embed after MPV initialized, switch vo from libmpv to gpu.
+    LaunchedEffect(useGlRender, mpvInitialized) {
+        if (!useGlRender && mpvInitialized) {
+            runCatching { MPVLib.setPropertyString("vo", "gpu") }
         }
     }
 
