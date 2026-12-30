@@ -59,9 +59,38 @@ namespace {
     }
 
     std::string jstring_to_std_string(JNIEnv *env, jstring input) {
-        const char *chars = env->GetStringUTFChars(input, nullptr);
-        std::string output(chars);
-        env->ReleaseStringUTFChars(input, chars);
+        if (!input) return {};
+        const jsize len = env->GetStringLength(input);
+        const jchar *chars = env->GetStringChars(input, nullptr);
+        if (!chars) return {};
+        std::string output;
+        output.reserve(static_cast<size_t>(len));
+        for (jsize i = 0; i < len; ++i) {
+            uint32_t cp = chars[i];
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+                uint32_t low = chars[i + 1];
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    ++i;
+                }
+            }
+            if (cp <= 0x7F) {
+                output.push_back(static_cast<char>(cp));
+            } else if (cp <= 0x7FF) {
+                output.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                output.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else if (cp <= 0xFFFF) {
+                output.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                output.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else {
+                output.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                output.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            }
+        }
+        env->ReleaseStringChars(input, chars);
         return output;
     }
 
@@ -76,7 +105,48 @@ namespace {
     }
 
     jstring new_string(JNIEnv *env, const std::string &value) {
-        return env->NewStringUTF(value.c_str());
+        // HotSpot JVM's NewStringUTF expects Modified UTF-8 (CESU-8 surrogate pairs) and
+        // truncates strings containing 4-byte UTF-8 sequences (e.g. flag emojis in JMdict
+        // examples or CJK Extension B kanji). Decode UTF-8 to UTF-16 and use NewString.
+        const auto *bytes = reinterpret_cast<const uint8_t *>(value.data());
+        const size_t len = value.size();
+        std::vector<jchar> utf16;
+        utf16.reserve(len);
+        size_t i = 0;
+        while (i < len) {
+            uint8_t b0 = bytes[i];
+            uint32_t cp = 0xFFFD;
+            if (b0 < 0x80) {
+                cp = b0;
+                i += 1;
+            } else if ((b0 & 0xE0) == 0xC0 && i + 1 < len && (bytes[i + 1] & 0xC0) == 0x80) {
+                cp = ((b0 & 0x1Fu) << 6) | (bytes[i + 1] & 0x3Fu);
+                if (cp < 0x80) cp = 0xFFFD;
+                i += 2;
+            } else if ((b0 & 0xF0) == 0xE0 && i + 2 < len &&
+                       (bytes[i + 1] & 0xC0) == 0x80 && (bytes[i + 2] & 0xC0) == 0x80) {
+                cp = ((b0 & 0x0Fu) << 12) | ((bytes[i + 1] & 0x3Fu) << 6) | (bytes[i + 2] & 0x3Fu);
+                if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+                i += 3;
+            } else if ((b0 & 0xF8) == 0xF0 && i + 3 < len &&
+                       (bytes[i + 1] & 0xC0) == 0x80 && (bytes[i + 2] & 0xC0) == 0x80 &&
+                       (bytes[i + 3] & 0xC0) == 0x80) {
+                cp = ((b0 & 0x07u) << 18) | ((bytes[i + 1] & 0x3Fu) << 12) |
+                     ((bytes[i + 2] & 0x3Fu) << 6) | (bytes[i + 3] & 0x3Fu);
+                if (cp < 0x10000 || cp > 0x10FFFF) cp = 0xFFFD;
+                i += 4;
+            } else {
+                i += 1;
+            }
+            if (cp <= 0xFFFF) {
+                utf16.push_back(static_cast<jchar>(cp));
+            } else {
+                cp -= 0x10000;
+                utf16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
+                utf16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
+            }
+        }
+        return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
     }
 
     struct JniLookupIds {
