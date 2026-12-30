@@ -70,6 +70,10 @@ class DesktopViewHost(val root: View) {
 
     private fun dispatchWheelRecursive(view: View, step: Int): Boolean {
         if (view.visibility != View.VISIBLE) return false
+        if (view is androidx.recyclerview.widget.RecyclerView && view.canScrollVertically(step)) {
+            view.scrollBy(0, step)
+            return true
+        }
         if (view is android.widget.ScrollView && view.canScrollVertically(0)) {
             view.scrollBy(0, step)
             return true
@@ -103,6 +107,7 @@ class DesktopViewHost(val root: View) {
     }
 
     fun touch(x: Float, y: Float, action: Int): Boolean {
+        if (root.visibility != View.VISIBLE) return false
         val now = android.os.SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) downTime = now
         return root.dispatchTouchEvent(

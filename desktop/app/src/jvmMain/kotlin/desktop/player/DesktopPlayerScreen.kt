@@ -1283,11 +1283,16 @@ fun DesktopPlayerScreen(
 
     fun readCurrentSubtitleGeometries(): List<Pair<String, NativeSubtitleGeometry>> {
         if (!mpvInitialized) return emptyList()
-        return sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
-            .mapNotNull { property ->
-                NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))?.let { property to it }
-            }
-            .toList()
+        val out = ArrayList<Pair<String, NativeSubtitleGeometry>>(2)
+        if (MPVLib.getPropertyBoolean("sub-visibility") != false) {
+            NativeSubtitleGeometry.parse(MPVLib.getPropertyString("sub-text-geometry"))
+                ?.let { out.add("sub-text-geometry" to it) }
+        }
+        if (MPVLib.getPropertyBoolean("secondary-sub-visibility") != false) {
+            NativeSubtitleGeometry.parse(MPVLib.getPropertyString("secondary-sub-text-geometry"))
+                ?.let { out.add("secondary-sub-text-geometry" to it) }
+        }
+        return out
     }
 
     /**
@@ -1580,6 +1585,7 @@ fun DesktopPlayerScreen(
                     Key.DirectionDown -> {
                         if (mpvInitialized) {
                             MPVLib.setPropertyBoolean("sub-visibility", false)
+                            closeSubtitleLookup()
                             showOsd("Subtitles: Hidden")
                         }
                         true

@@ -283,8 +283,10 @@ public class RecyclerView extends ViewGroup {
     }
 
     private void onAdapterDataChanged() {
+        clearAttachedHolders();
         if (mLayoutManager instanceof LinearLayoutManager llm) llm.invalidateHeightCache();
         requestLayout();
+        invalidate();
     }
 
     // --- adapter / layout manager ---

@@ -76,6 +76,7 @@ fun <T : View> AndroidView(
             host = host,
             onEvent = { drawTick++ },
             onScroll = { deltaY ->
+                if (view.visibility != View.VISIBLE) return@desktopTouchInput false
                 val handled = host.scrollWheel(deltaY)
                 if (handled) drawTick++
                 handled
@@ -87,7 +88,7 @@ fun <T : View> AndroidView(
                 drawTick
                 val w = size.width.toInt()
                 val h = size.height.toInt()
-                if (w > 0 && h > 0) {
+                if (w > 0 && h > 0 && view.visibility == View.VISIBLE) {
                     drawIntoCanvas { canvas ->
                         host.render(canvas.nativeCanvas, w, h)
                     }
