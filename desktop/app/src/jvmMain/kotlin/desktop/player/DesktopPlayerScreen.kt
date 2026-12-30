@@ -556,6 +556,9 @@ fun DesktopPlayerScreen(
             onReadyChanged = { ready -> canvasReady = ready },
             onInitFailed = { reason ->
                 System.err.println("[desktop-player] GL render unavailable ($reason); falling back to SwingPanel embed")
+                if (mpvInitialized) {
+                    runCatching { MPVLib.setPropertyString("vo", "gpu") }
+                }
                 useGlRender = false
             },
         )

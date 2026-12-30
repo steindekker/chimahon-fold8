@@ -71,7 +71,6 @@ internal class MpvGlSurfaceController(
     private var directContext: DirectContext? = null
     private var initialized = false
     private var initFailed = false
-    private var missingContextFrames = 0
 
     private fun failInit(reason: String) {
         if (initFailed) return
@@ -133,19 +132,14 @@ internal class MpvGlSurfaceController(
         }
         val resolvedCtx = resolveSkiaContext()
         if (resolvedCtx == null) {
-            if (++missingContextFrames >= 3) {
-                failInit("Could not resolve Skiko DirectContext")
-            }
+            failInit("Could not resolve Skiko DirectContext")
             return
         }
         val (_, ctx) = resolvedCtx
         if (!MpvRenderBridge.nativeHasCurrentGlContext()) {
-            if (++missingContextFrames >= 3) {
-                failInit("No current GLX context in Skiko draw pass")
-            }
+            failInit("No current GLX context in Skiko draw pass")
             return
         }
-        missingContextFrames = 0
 
         if (!initialized) {
             val rc = MpvRenderBridge.nativeInit()
