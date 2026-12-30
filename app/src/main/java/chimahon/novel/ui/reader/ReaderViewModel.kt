@@ -87,6 +87,7 @@ data class ReaderSettings(
     val backgroundColor: Int = 0xFFFFFFFF.toInt(),
     val textColor: Int = 0xFF000000.toInt(),
     val verticalWriting: Boolean = true,
+    val rtlReading: Boolean = false,
     val justifyText: Boolean = false,
     val avoidPageBreak: Boolean = true,
     val hideFurigana: Boolean = false,
@@ -164,6 +165,7 @@ class ReaderLoaderViewModel(
     context: Context,
     book: BookMetadata,
     private val openNovelId: Long? = null,
+    private val explicitRootDir: File? = null,
     private val novelRepository: tachiyomi.domain.novel.repository.NovelRepository = uy.kohesive.injekt.Injekt.get(),
     private val novelChapterRepository: tachiyomi.domain.novel.repository.NovelChapterRepository = uy.kohesive.injekt.Injekt.get(),
 ) {
@@ -173,10 +175,12 @@ class ReaderLoaderViewModel(
     // Public book folders are `.epub`-only, so getBookDirectory can return a
     // folder the parser cannot read. Same resolution NovelLocalSource uses.
     val rootUrl: File? =
-        book.folder?.let { folder ->
-            LocalNovelFiles.ensureReadableDir(context, folder)
-                ?: BookStorage.getBookDirectory(context, folder)
-        }
+        explicitRootDir?.takeIf { it.isDirectory && BookStorage.hasImportedBookContent(it) }
+            ?: book.folder?.let { folder ->
+                LocalNovelFiles.ensureReadableDir(context, folder)
+                    ?: BookStorage.getBookDirectory(context, folder)
+            }
+            ?: explicitRootDir?.takeIf { it.isDirectory }
 
     init {
         loadBook(book, context)
@@ -217,11 +221,15 @@ class ReaderLoaderViewModel(
                         val sourceId = book.novelSourceId ?: return@runBlocking null
                         runCatching { novelRepository.getNovelByUrlAndSourceId(novelUrl, sourceId) }.getOrNull()
                     } ?: return@runBlocking null
-                // Local books always file-parse (their identity is the folder).
+                // Local books and downloaded EPUB volumes (e.g. from NovelFileSource /
+                // OPDS extensions) always file-parse from the extracted EPUB on disk.
                 if (novel.isLocal) return@runBlocking null
                 val chapters = novelChapterRepository.getChaptersByNovelId(novel.id)
                     .sortedBy { it.chapterNumber }
                     .takeIf { it.isNotEmpty() } ?: return@runBlocking null
+                if (chapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) }) {
+                    return@runBlocking null
+                }
                 VirtualNovelBook.fromChapters(
                     title = book.title,
                     author = book.author,
@@ -244,8 +252,15 @@ class ReaderViewModel(
     private val scope: CoroutineScope,
     private val openNovelId: Long? = null,
     private val openChapterIndex: Int? = null,
+    private val openVolumeChapterId: Long? = null,
     private val incognitoMode: Boolean = Injekt.get<eu.kanade.domain.source.interactor.GetIncognitoState>().await(null),
 ) {
+    /**
+     * When reading a local EPUB volume (1 `.epub` = 1 `novel_chapters` row),
+     * progress, spine resume index, total character count, and history all
+     * target this single volume row instead of indexing by spine index.
+     */
+    private var resolvedVolumeChapterId: Long? = openVolumeChapterId
     var index by mutableIntStateOf(0)
     var currentProgress by mutableDoubleStateOf(0.0)
 
@@ -261,6 +276,7 @@ class ReaderViewModel(
     var customTextColor by mutableIntStateOf(0xFF000000.toInt())
     var customThemes by mutableStateOf<List<CustomReaderTheme>>(emptyList())
     var verticalWriting by mutableStateOf(true)
+    var rtlReading by mutableStateOf(false)
     /**
      * Local imports skip the between-chapters transition: all content is on
      * disk so turns are instant and the overlay only adds friction. Source
@@ -344,6 +360,7 @@ class ReaderViewModel(
     private var bookmarkLastModified: Long = 0L
 
     lateinit var statisticsTracker: ReaderStatisticsTracker
+    private var needsInitialCharBaseline = false
     private var trackingLocked = false
     private var appBackgrounded = false
 
@@ -501,6 +518,16 @@ class ReaderViewModel(
         return base == "ja" || base == "jp" || base == "jpn" || base == "japanese"
     }
 
+    /** RTL horizontal language family (BCP47 + common EPUB `dc:language` spellings). */
+    private fun isRtlLang(lang: String?): Boolean {
+        val base = lang?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return false
+        return base == "ar" || base == "ara" || base == "arabic" ||
+            base == "he" || base == "iw" || base == "heb" || base == "hebrew" ||
+            base == "fa" || base == "fas" || base == "per" || base == "persian" ||
+            base == "ur" || base == "urd" || base == "urdu" ||
+            base == "yi" || base == "ji" || base == "ps" || base == "sd"
+    }
+
     /**
      * The reader talks to the novel repositories directly (resolved via
      * Injekt). Null standalone, in which case the sidecar is the only store
@@ -545,6 +572,7 @@ class ReaderViewModel(
             customTextColor = settings.customTextColor.first()
             customThemes = settings.customThemes.first()
             verticalWriting = settings.verticalWriting.first()
+            rtlReading = settings.rtlReading.first()
             paragraphSpacing = settings.paragraphSpacing.first()
             avoidPageBreak = settings.avoidPageBreak.first()
             hideFurigana = settings.readerHideFurigana.first()
@@ -563,12 +591,17 @@ class ReaderViewModel(
             openNovel = openNovelId?.let { id ->
                 runCatching { novelRepos?.first?.getNovelById(id) }.getOrNull()
             } ?: runCatching { novelRepos?.first?.getNovelByLocalFolder(rootUrl.name) }.getOrNull()
-            isLocalBook = openNovel?.let { it.isLocal || it.source == Novel.LOCAL_SOURCE_ID }
-                ?: try {
-                    BookStorage.loadMetadata(rootUrl)?.novelSourceId == null
-                } catch (_: Exception) {
-                    true
-                }
+            // File-backed EPUBs (both Local source and NovelFileSource / OPDS
+            // downloaded volumes) read directly from disk rather than streaming
+            // chapters through an online source.
+            val isFileBackedEpub = document.extractedDir != null || document.zipPath.isNotBlank()
+            isLocalBook = isFileBackedEpub ||
+                (openNovel?.let { it.isLocal || it.source == Novel.LOCAL_SOURCE_ID }
+                    ?: try {
+                        BookStorage.loadMetadata(rootUrl)?.novelSourceId == null
+                    } catch (_: Exception) {
+                        true
+                    })
             // Per-novel direction: stored per-novel value wins; first
             // open with a known language infers (ja â†’ vertical, else
             // horizontal) and stores it; unknown language keeps the global
@@ -578,15 +611,28 @@ class ReaderViewModel(
             }
             val storedDirection = novelDirectionKey
                 ?.let { key -> runCatching { settings.verticalWritingFor(key).first() }.getOrNull() }
+            val resolvedLang = openNovel?.lang
+                ?: runCatching { BookStorage.loadMetadata(rootUrl)?.lang }.getOrNull()
             verticalWriting = storedDirection ?: run {
-                val lang = openNovel?.lang
-                    ?: runCatching { BookStorage.loadMetadata(rootUrl)?.lang }.getOrNull()
-                if (lang.isNullOrBlank()) {
+                if (resolvedLang.isNullOrBlank()) {
                     settings.verticalWriting.first()
                 } else {
-                    isJapaneseLang(lang).also { inferred ->
+                    isJapaneseLang(resolvedLang).also { inferred ->
                         novelDirectionKey?.let { key ->
                             runCatching { settings.setVerticalWritingFor(key, inferred) }
+                        }
+                    }
+                }
+            }
+            val storedRtl = novelDirectionKey
+                ?.let { key -> runCatching { settings.rtlReadingFor(key).first() }.getOrNull() }
+            rtlReading = storedRtl ?: run {
+                if (resolvedLang.isNullOrBlank()) {
+                    settings.rtlReading.first()
+                } else {
+                    isRtlLang(resolvedLang).also { inferred ->
+                        novelDirectionKey?.let { key ->
+                            runCatching { settings.setRtlReadingFor(key, inferred) }
                         }
                     }
                 }
@@ -595,9 +641,27 @@ class ReaderViewModel(
             val dbChapters = openNovel?.let { novel ->
                 runCatching { novelRepos?.second?.getChaptersByNovelId(novel.id)?.sortedBy { it.chapterNumber } }.getOrNull()
             }.orEmpty()
-            if (openChapterIndex != null && dbChapters.isNotEmpty()) {
+            val volumeRow = when {
+                openVolumeChapterId != null -> dbChapters.firstOrNull { it.id == openVolumeChapterId }
+                    ?: runCatching { novelRepos?.second?.getChapterById(openVolumeChapterId) }.getOrNull()
+                dbChapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) } -> {
+                    val latestHistoryId = openNovel?.id?.let { id ->
+                        runCatching { novelRepos?.third?.getLatestHistoryByNovelId(id)?.chapterId }.getOrNull()
+                    }
+                    dbChapters.firstOrNull { it.id == latestHistoryId } ?: dbChapters.firstOrNull()
+                }
+                else -> null
+            }
+            if (volumeRow != null) {
+                resolvedVolumeChapterId = volumeRow.id
+                val volHistory = runCatching { novelRepos?.third?.getHistoryByChapterId(volumeRow.id) }.getOrNull()
+                index = volumeRow.spineIndex.coerceIn(0, (chapterCount - 1).coerceAtLeast(0))
+                currentProgress = volumeRow.progress.coerceIn(0.0, 1.0)
+                totalExploredCharCount = volumeRow.lastPageRead.toInt()
+                bookmarkLastModified = volHistory?.lastRead ?: 0L
+            } else if (openChapterIndex != null && dbChapters.isNotEmpty()) {
                 // Explicit open target (detail/history tap): DB position,
-                // manga `last_page_read` parity â€” never a sidecar round-trip.
+                // manga `last_page_read` parity — never a sidecar round-trip.
                 index = openChapterIndex.coerceIn(0, dbChapters.size - 1)
                 val target = dbChapters[index]
                 currentProgress = target.progress.coerceIn(0.0, 1.0)
@@ -619,6 +683,8 @@ class ReaderViewModel(
         lastSavedChapterIndex = index
         lastSavedProgress = currentProgress
         lastSavedCharacterCount = totalExploredCharCount
+        needsInitialCharBaseline = openChapterIndex != null ||
+            (totalExploredCharCount == 0 && (index > 0 || currentProgress > 0.0))
 
         // Highlights (DB row id when registered; sidecar otherwise).
         scope.launch(Dispatchers.IO) {
@@ -700,12 +766,37 @@ class ReaderViewModel(
         // Prefix sums stay in memory only (derived data, never persisted).
         if (document.extractedDir != null || document.zipPath.isNotBlank()) {
             scope.launch(Dispatchers.IO) {
+                val next = HashMap<Int, Int>(document.linearSpineItems.size + 1)
                 var runningTotal = 0
                 for (i in 0 until document.linearSpineItems.size) {
-                    accumulatedCharCounts[i] = runningTotal
+                    next[i] = runningTotal
                     runningTotal += document.getChapterCharacters(i)
                 }
-                accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+                next[document.linearSpineItems.size] = runningTotal
+                val volChapterId = resolvedVolumeChapterId
+                if (runningTotal > 0 && volChapterId != null) {
+                    runCatching {
+                        val repo = novelRepos?.second
+                        val current = repo?.getChapterById(volChapterId)
+                        if (current != null && current.totalCharacters != runningTotal.toLong()) {
+                            repo.update(
+                                NovelChapterUpdate(
+                                    id = volChapterId,
+                                    totalCharacters = runningTotal.toLong(),
+                                ),
+                            )
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    accumulatedCharCounts.putAll(next)
+                    if (needsInitialCharBaseline) {
+                        val resolved = calculateExploredCharCount(currentProgress)
+                        totalExploredCharCount = resolved
+                        statisticsTracker.syncBaseline(resolved)
+                        needsInitialCharBaseline = false
+                    }
+                }
             }
         }
 
@@ -750,6 +841,14 @@ class ReaderViewModel(
                 settings.verticalWritingFor(key).collect { verticalWriting = it ?: verticalWriting }
             } else {
                 settings.verticalWriting.collect { verticalWriting = it }
+            }
+        }
+        scope.launch {
+            val key = novelDirectionKey
+            if (key != null) {
+                settings.rtlReadingFor(key).collect { rtlReading = it ?: rtlReading }
+            } else {
+                settings.rtlReading.collect { rtlReading = it }
             }
         }
         scope.launch {
@@ -845,8 +944,20 @@ class ReaderViewModel(
         val key = novelDirectionKey
         if (key != null) {
             settings.setVerticalWritingFor(key, value)
+            if (value) settings.setRtlReadingFor(key, false)
         } else {
             settings.setVerticalWriting(value)
+            if (value) settings.setRtlReading(false)
+        }
+    }
+    fun updateRtlReading(value: Boolean) = scope.launch {
+        val key = novelDirectionKey
+        if (key != null) {
+            if (value) settings.setVerticalWritingFor(key, false)
+            settings.setRtlReadingFor(key, value)
+        } else {
+            if (value) settings.setVerticalWriting(false)
+            settings.setRtlReading(value)
         }
     }
     fun updateJustifyText(value: Boolean) = scope.launch { settings.setJustifyText(value) }
@@ -925,6 +1036,7 @@ class ReaderViewModel(
             backgroundColor = bg,
             textColor = txt,
             verticalWriting = verticalWriting,
+            rtlReading = rtlReading,
             justifyText = justifyText,
             avoidPageBreak = avoidPageBreak,
             hideFurigana = hideFurigana,
@@ -941,6 +1053,11 @@ class ReaderViewModel(
     }
 
     fun getChapterTitle(chapterIndex: Int): String? {
+        if (!isLocalBook) {
+            document.tableOfContents.getOrNull(chapterIndex)?.label?.let { return it }
+            val href = document.getChapterHref(chapterIndex) ?: return null
+            return href.substringAfterLast("/").substringBefore(".")
+        }
         val href = document.getChapterHref(chapterIndex) ?: return null
         // Exact normalized path / spine match first so p-1.xhtml never matches p-10.xhtml.
         val tocLabel = findTocLabel(document.tableOfContents, href, chapterIndex)
@@ -1246,6 +1363,32 @@ class ReaderViewModel(
     private suspend fun persistChapterRow(chapterIndex: Int, progress: Double, characterCount: Int) {
         if (incognitoMode) return
         val repos = novelRepos ?: return
+        val volChapterId = resolvedVolumeChapterId
+        if (volChapterId != null) {
+            val chapter = repos.second.getChapterById(volChapterId) ?: return
+            val safeProgress = if (progress.isFinite()) progress.coerceIn(0.0, 1.0) else chapter.progress
+            val isLastSpine = chapterIndex >= (chapterCount - 1).coerceAtLeast(0)
+            val markRead = isLastSpine && safeProgress.isNovelReadComplete() && !chapter.read
+            val newCharCount = max(characterCount.toLong(), chapter.lastPageRead)
+            val bookChars = totalCharacters.toLong().takeIf { it > 0L }
+            val charsChanged = bookChars != null && bookChars != chapter.totalCharacters
+            if (markRead || newCharCount != chapter.lastPageRead || safeProgress != chapter.progress ||
+                chapterIndex != chapter.spineIndex || charsChanged
+            ) {
+                repos.second.update(
+                    NovelChapterUpdate(
+                        id = chapter.id,
+                        read = if (markRead) true else null,
+                        lastPageRead = newCharCount,
+                        progress = safeProgress,
+                        spineIndex = chapterIndex,
+                        totalCharacters = if (charsChanged) bookChars else null,
+                    ),
+                )
+                triggerNovelSync(markRead)
+            }
+            return
+        }
         val chapterId = resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex) ?: return
         if (progress.isNovelReadComplete() || characterCount > 0) {
             val chapter = repos.second.getChapterById(chapterId) ?: return
@@ -1261,7 +1404,36 @@ class ReaderViewModel(
                         progress = safeProgress,
                     ),
                 )
+                triggerNovelSync(markRead)
             }
+        }
+    }
+
+    private fun triggerNovelSync(chapterFinished: Boolean) {
+        val syncPreferences = runCatching { Injekt.get<eu.kanade.domain.sync.SyncPreferences>() }.getOrNull() ?: return
+        if (!syncPreferences.isSyncEnabled()) return
+        val triggers = syncPreferences.getSyncTriggerOptions()
+        if (chapterFinished && triggers.syncOnChapterRead) {
+            if (eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(syncPreferences.syncService().get()) ==
+                eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+            ) {
+                runCatching { Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>() }.getOrNull()
+                    ?.scheduleSync(delayMs = 1_500L)
+            } else {
+                eu.kanade.tachiyomi.data.sync.SyncDataJob.startNow(Injekt.get<android.app.Application>())
+            }
+        } else if (triggers.syncOnPageChange) {
+            runCatching { Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>() }.getOrNull()
+                ?.scheduleSync(delayMs = chimahon.sync.drive.DriveSyncDebouncer.PAGE_TURN_DEBOUNCE_MS)
+        }
+    }
+
+    fun triggerSyncOnReaderExit(context: Context) {
+        if (incognitoMode) return
+        val syncPreferences = runCatching { Injekt.get<eu.kanade.domain.sync.SyncPreferences>() }.getOrNull() ?: return
+        if (!syncPreferences.isSyncEnabled()) return
+        if (syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            eu.kanade.tachiyomi.data.sync.SyncDataJob.startNow(context.applicationContext)
         }
     }
 
@@ -1269,7 +1441,9 @@ class ReaderViewModel(
     private suspend fun persistHistoryVisit(chapterIndex: Int, durationMs: Long) {
         if (incognitoMode) return
         val repos = novelRepos ?: return
-        val chapterId = resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex) ?: return
+        val chapterId = resolvedVolumeChapterId
+            ?: resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex)
+            ?: return
         repos.third.upsertHistory(
             chapterId = chapterId,
             lastRead = System.currentTimeMillis(),
@@ -1476,8 +1650,19 @@ class ReaderViewModel(
      * homes resolve like source rows. Runs inside init's IO block.
      */
     private suspend fun dbResumeBookmark(): Bookmark? {
-        val (novelId, chapterIds) = runCatching { resolveOwnNovelChapters() }.getOrNull() ?: return null
         val repos = novelRepos ?: return null
+        val volChapterId = resolvedVolumeChapterId
+        if (volChapterId != null) {
+            val chapter = runCatching { repos.second.getChapterById(volChapterId) }.getOrNull() ?: return null
+            val history = runCatching { repos.third.getHistoryByChapterId(volChapterId) }.getOrNull()
+            return Bookmark(
+                chapterIndex = chapter.spineIndex,
+                progress = chapter.progress.coerceIn(0.0, 1.0),
+                characterCount = chapter.lastPageRead.toInt(),
+                lastModified = history?.lastRead,
+            )
+        }
+        val (novelId, chapterIds) = runCatching { resolveOwnNovelChapters() }.getOrNull() ?: return null
         val history = runCatching { repos.third.getLatestHistoryByNovelId(novelId) }.getOrNull() ?: return null
         val chapters = runCatching { repos.second.getChaptersByNovelId(novelId) }
             .getOrNull()?.sortedBy { it.chapterNumber } ?: return null
@@ -1524,15 +1709,23 @@ class ReaderViewModel(
 
     /**
      * Recomputes prefix sums from memoized per-chapter counts (override-aware).
-     * Called on IO after each fill; unfilled virtual chapters contribute 0 until read.
+     * Computes off-Main into a plain map, then publishes in a single batch so
+     * long web novels (400+ chapters) don't trigger 400+ Compose snapshot writes.
      */
-    private fun refreshAccumulatedCounts() {
-        var runningTotal = 0
-        for (i in 0 until document.linearSpineItems.size) {
-            accumulatedCharCounts[i] = runningTotal
-            runningTotal += document.getChapterCharacters(i)
+    private suspend fun refreshAccumulatedCounts() {
+        val next = withContext(Dispatchers.IO) {
+            val map = HashMap<Int, Int>(document.linearSpineItems.size + 1)
+            var runningTotal = 0
+            for (i in 0 until document.linearSpineItems.size) {
+                map[i] = runningTotal
+                runningTotal += document.getChapterCharacters(i)
+            }
+            map[document.linearSpineItems.size] = runningTotal
+            map
         }
-        accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+        withContext(Dispatchers.Main) {
+            accumulatedCharCounts.putAll(next)
+        }
     }
 
     private fun loadInitialChapter() {
@@ -1542,8 +1735,11 @@ class ReaderViewModel(
             // holds the transition overlay while the loader fills.
             if (isChapterContentCached(index)) {
                 try {
-                    sendChapter(loadChapterContent(index))
+                    val html = loadChapterContent(index)
+                    document.contentOverride[index] = html
+                    sendChapter(html)
                     chapterSessionStartMs = System.currentTimeMillis()
+                    scope.launch { refreshAccumulatedCounts() }
                     prefetchAround(index)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -1555,10 +1751,10 @@ class ReaderViewModel(
             try {
                 val html = loadChapterContent(index)
                 document.contentOverride[index] = html
-                withContext(Dispatchers.IO) { refreshAccumulatedCounts() }
                 chapterTransition = null
                 chapterSessionStartMs = System.currentTimeMillis()
                 sendChapter(html)
+                scope.launch { refreshAccumulatedCounts() }
                 prefetchAround(index)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -1573,9 +1769,11 @@ class ReaderViewModel(
      * callers map that to their loading/error states. No readiness polling.
      */
     private suspend fun loadChapterContent(spineIndex: Int): String {
-        try {
-            chapterLoader?.loadChapterHtml(rootUrl.name, spineIndex, openNovel?.id)?.let { return it }
-        } catch (_: Exception) {
+        if (!isLocalBook) {
+            try {
+                chapterLoader?.loadChapterHtml(rootUrl.name, spineIndex, openNovel?.id)?.let { return it }
+            } catch (_: Exception) {
+            }
         }
         return readPackageFile(spineIndex) ?: throw IllegalStateException("Couldn't load chapter")
     }
@@ -1785,6 +1983,10 @@ class ReaderViewModel(
         if (isCurrentChapterImageOnly && progress < 1.0) return
         val characterCount = calculateExploredCharCount(progress)
         totalExploredCharCount = characterCount
+        if (needsInitialCharBaseline) {
+            statisticsTracker.syncBaseline(characterCount)
+            needsInitialCharBaseline = false
+        }
         if (incognitoMode) return
 
         val hasMoved = index != lastSavedChapterIndex ||

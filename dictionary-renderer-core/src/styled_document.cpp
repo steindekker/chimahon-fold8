@@ -2306,7 +2306,7 @@ struct SourceCompiler {
                     elements.push_back({dom,parent,op.token,0,std::string(tag_name),false,elements[parent].disclosure_hidden || closed});
                     return id;
                 };
-                const auto link=synthetic("span","gloss-image-link gloss-sc-a",stack.back());
+                const auto link=synthetic("a","gloss-image-link gloss-sc-a",stack.back());
                 copy_attributes(input,op.token,elements[link].dom);
                 const auto data=find(input,op.token,"data");
                 auto field=[&](std::string_view name) {
@@ -2360,8 +2360,9 @@ struct SourceCompiler {
                 elements[image].image_container=container;
                 stack.push_back(image);operation_elements.push_back(image);continue;
             }
-            // Shipping structured links are spans, not anchors. Selectors such as
-            // :has(a) must see the same element names as the WebView renderer.
+            // Emit real <a> elements for structured-content links so dictionary CSS
+            // selectors targeting `a` (e.g. `a:not(:last-child)::after { content: " | "; }`,
+            // `a + a::before`, `:has(a)`, link colors/underlines) match like Yomitan/HoshiReader.
             const bool link=tag=="a";
             if(tag=="table") {
                 auto* wrapper=element(doc,"div");
@@ -2371,7 +2372,7 @@ struct SourceCompiler {
                 elements.push_back({wrapper,stack.back(),op.token,0,"div",false,elements[stack.back()].disclosure_hidden});
                 stack.push_back(wrapper_id);
             }
-            auto* node = element(doc, link?"span":tag);
+            auto* node = element(doc, tag);
             if (!range.card) attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
             copy_attributes(input,op.token,node);
             auto& parent = elements[stack.back()];
@@ -2810,9 +2811,13 @@ struct SourceCompiler {
             if(elements[i].hidden || elements[i].parent==none)continue;
             if(property(output.computed[elements[i].style],"position")=="absolute")continue;
             const auto display=output.info[elements[i].style].display;
+            const auto pdisp=output.info[elements[elements[i].parent].style].display;
+            const bool parent_row_flex=(pdisp=="flex" || pdisp=="inline-flex") &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column" &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column-reverse";
             const bool block=display!="inline" && display!="inline-block" && display!="inline-flex" &&
                 display!="flex" && display!="ruby" && display!="ruby-text" && display!="contents";
-            if(block || block_descendants[i])block_descendants[elements[i].parent]=true;
+            if((block && !parent_row_flex) || block_descendants[i])block_descendants[elements[i].parent]=true;
         }
         dc_profile::close(styled_hidden);
         dc_profile::add("styled.hidden", styled_hidden.total);
@@ -3082,7 +3087,13 @@ struct SourceCompiler {
                 const auto restore = owners.back(); owners.pop_back();
                 if(node.tag=="table")output.flow.push_back({3,elements[node.parent].style,source,restore.cell});
                 if(restore.inline_box) {
-                    const auto count=checked_index(output.runs.size())-restore.first_run;
+                    auto count=checked_index(output.runs.size())-restore.first_run;
+                    if(!count && property(output.computed[node.style],"position")!="absolute" &&
+                        output.has_box_extra(node.style,output.base_font_size_px)) {
+                        // Preserve empty inline spacers (e.g. Daijirin4's <span style="margin-right:0.5em"></span>).
+                        add_text("\xE2\x80\x8B",node.style,ruby!=none?1:0,true);
+                        count=checked_index(output.runs.size())-restore.first_run;
+                    }
                     if(count) {
                         output.inline_boxes.push_back({restore.first_run,count,node.style});
                         merge_barrier=true;
@@ -3153,7 +3164,7 @@ int dc_stylesheets_create(const dc_css_source* sources,size_t count,dc_styleshee
                 if(parsed) release_parsed(fresh);
                 else {
                     parsed=fresh;
-                    if(entries.size()>=64) {
+                    if(entries.size()>=512) {
                         release_parsed(entries.front().second);
                         entries.erase(entries.begin());
                     }

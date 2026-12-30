@@ -99,16 +99,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
@@ -234,8 +233,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val ocrDispatcher = Dispatchers.IO.limitedParallelism(2)
     private val localOcrDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var ocrScanJob: Job? = null
-    private var ocrScanChapterId: Long? = null
-    private val ocrScannedChapterIds = mutableSetOf<Long>()
+    private var ocrScanChapter: ReaderChapter? = null
     private val maxOcrCacheEntries = 120
 
     private val mokuroChapterCache = synchronizedMap(mutableMapOf<Long, MokuroChapterData?>())
@@ -535,6 +533,9 @@ class ReaderViewModel @JvmOverloads constructor(
     fun onActivityFinish() {
         trackMangaStats(null)
         deletePendingChapters()
+        if (!incognitoMode && syncPreferences.isSyncEnabled() && syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            SyncDataJob.startNow(Injekt.get<Application>())
+        }
     }
 
     /**
@@ -990,7 +991,13 @@ class ReaderViewModel @JvmOverloads constructor(
                 // SY -->
                 // Check if syncing is enabled for chapter read:
                 if (isSyncEnabled && syncTriggerOpt.syncOnChapterRead) {
-                    SyncDataJob.startNow(Injekt.get<Application>())
+                    if (eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(syncPreferences.syncService().get()) ==
+                        eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+                    ) {
+                        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>().scheduleSync(delayMs = 1_500L)
+                    } else {
+                        SyncDataJob.startNow(Injekt.get<Application>())
+                    }
                 }
                 // SY <--
             }
@@ -1004,9 +1011,21 @@ class ReaderViewModel @JvmOverloads constructor(
             )
 
             // SY -->
-            // Check if syncing is enabled for chapter open:
-            if (isSyncEnabled && syncTriggerOpt.syncOnChapterOpen && readerChapter.chapter.last_page_read == 0) {
-                SyncDataJob.startNow(Injekt.get<Application>())
+            // Check if syncing is enabled for chapter open or page turn:
+            if (isSyncEnabled) {
+                val isGoogleDrive = eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(
+                    syncPreferences.syncService().get(),
+                ) == eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+                if (syncTriggerOpt.syncOnChapterOpen && readerChapter.chapter.last_page_read == 0) {
+                    if (isGoogleDrive) {
+                        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>().scheduleSync(delayMs = 1_500L)
+                    } else {
+                        SyncDataJob.startNow(Injekt.get<Application>())
+                    }
+                } else if (syncTriggerOpt.syncOnPageChange) {
+                    Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>()
+                        .scheduleSync(delayMs = chimahon.sync.drive.DriveSyncDebouncer.PAGE_TURN_DEBOUNCE_MS)
+                }
             }
             // SY <--
         }
@@ -1388,7 +1407,6 @@ class ReaderViewModel @JvmOverloads constructor(
 
         readerPreferences.ocrSource(manga.id).set(source)
         cancelOcrScan()
-        ocrScannedChapterIds.clear()
         mutableState.update { it.copy(ocrSource = source) }
         // Re-run OCR with the newly selected source right away instead of waiting for the
         // next page change to restart the chapter scan.
@@ -2148,17 +2166,16 @@ class ReaderViewModel @JvmOverloads constructor(
         if (!isOcrEnabled() || isRegionOnlyOcr()) return
         val chapter = currentPage.chapter
         val chapterId = chapter.chapter.id ?: return
-
         // Always re-target to the newly visible page so jumping in a 200-page volume
         // immediately OCRs the current page instead of waiting behind stale pages.
-        ocrScanJob?.cancel()
-        ocrScanChapterId = chapterId
+        cancelOcrScan()
+        ocrScanChapter = chapter
         ocrScanJob = viewModelScope.launch {
-            val pages = chapter.pages ?: return@launch
-            val ocrSource = state.value.ocrSource
-            val onDevice = isOnDeviceOcrSource(ocrSource)
+            val allPages = chapter.pages ?: return@launch
+            val source = state.value.ocrSource
+            val onDevice = isOnDeviceOcrSource(source)
             val hostAccelerated = if (onDevice) {
-                withContext(Dispatchers.IO) { isHostAcceleratedOcrSource(ocrSource) }
+                withContext(Dispatchers.IO) { isHostAcceleratedOcrSource(source) }
             } else {
                 false
             }
@@ -2168,45 +2185,43 @@ class ReaderViewModel @JvmOverloads constructor(
                 onDevice -> 1
                 else -> OCR_SCAN_WORKERS
             }
-            val scanPages = buildOcrScanPages(pages, currentPage.index, lookaheadCount)
-            if (scanPages.isEmpty()) return@launch
-
-            var completed = 0
-            mutableState.update {
-                it.copy(
-                    ocrScanProgress = OcrScanProgress(
-                        completedPages = completed,
-                        totalPages = scanPages.size,
-                        activeWorkers = 0,
-                    ),
-                )
-            }
-
-            supervisorScope {
-                scanPages.chunked(workers).forEach { batch ->
+            val pages = buildOcrScanPages(allPages, currentPage.index, lookaheadCount)
+            if (pages.isEmpty()) return@launch
+            val completed = mutableSetOf<Int>()
+            // HTTP pages outside the preload window may remain queued indefinitely.
+            // Observe readiness without downloading them or occupying an OCR worker.
+            combine(pages.map { page ->
+                page.statusFlow.map { it == Page.State.Ready }.distinctUntilChanged()
+            }) { ready ->
+                pages.filterIndexed { index, _ -> ready[index] }
+            }.collect { ready ->
+                val pending = ready.filterNot { it.index in completed }
+                if (pending.isEmpty()) return@collect
+                for (batch in pending.chunked(workers)) {
                     mutableState.update {
-                        it.copy(
-                            ocrScanProgress = it.ocrScanProgress?.copy(activeWorkers = batch.size),
-                        )
+                        it.copy(ocrScanProgress = OcrScanProgress(completed.size, pages.size, batch.size))
                     }
-
-                    batch.map { page ->
-                        async { getOcrBlocks(page) }
+                    val results = batch.map { page ->
+                        async {
+                            if (page.status != Page.State.Ready) return@async null
+                            try {
+                                getOcrBlocks(page)
+                                // The cache records successful blank pages too. A failed
+                                // request or a timeout must not mark this page complete.
+                                val key = OcrCacheKey(chapterId, page.index, source)
+                                ocrCacheMutex.withLock { page.index.takeIf { key in ocrCache } }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logcat(LogPriority.WARN, e) { "Background OCR failed on page ${page.index}" }
+                                null
+                            }
+                        }
                     }.awaitAll()
-
-                    completed += batch.size
-                    mutableState.update {
-                        it.copy(
-                            ocrScanProgress = it.ocrScanProgress?.copy(
-                                completedPages = completed.coerceAtMost(scanPages.size),
-                                activeWorkers = 0,
-                            ),
-                        )
-                    }
+                    completed.addAll(results.filterNotNull())
                 }
+                mutableState.update { it.copy(ocrScanProgress = null) }
             }
-            delay(500)
-            mutableState.update { it.copy(ocrScanProgress = null) }
         }
     }
 
@@ -2224,7 +2239,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private fun cancelOcrScan() {
         ocrScanJob?.cancel()
         ocrScanJob = null
-        ocrScanChapterId = null
+        ocrScanChapter = null
         mutableState.update { it.copy(ocrScanProgress = null) }
     }
 

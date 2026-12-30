@@ -230,6 +230,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         WidgetManager(Injekt.get(), Injekt.get()).apply { init(scope) }
         eu.kanade.tachiyomi.glance.ChimahonWidgetManager.start(this)
+        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>()
+            .startLibraryChangeObserver(Injekt.get(), Injekt.get())
 
         if (!WorkManager.isInitialized()) {
             WorkManager.initialize(this, Configuration.Builder().build())
@@ -349,6 +351,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     override fun onStop(owner: LifecycleOwner) {
         ScreenLookupServiceState.isEntryInProgress = false
         SecureActivityDelegate.onApplicationStopped()
+        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>().flushPendingToBackground(this)
 
         // AM (DISCORD) -->
         DiscordRPCService.stop(applicationContext)

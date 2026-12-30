@@ -32,11 +32,18 @@ import eu.kanade.tachiyomi.widget.ViewPagerAdapter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import logcat.LogPriority
 import mihon.domain.panel.interactor.DetectPanels
 import okio.Buffer
@@ -55,6 +62,9 @@ import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.max
+
+// Each spread needs two input bitmaps and a composite. Bound peak work across viewer recreation.
+private val spreadDecodePermit = Semaphore(1)
 
 /**
  * View of the ViewPager that contains a page of a chapter.
@@ -86,12 +96,7 @@ class PagerPageHolder(
      */
     private var errorLayout: ReaderErrorBinding? = null
 
-    private val scope = MainScope()
-
-    /**
-     * Job for loading the page and processing changes to the page's status.
-     */
-    private var loadJob: Job? = null
+    private var scope = MainScope()
     private var ocrLoadJob: Job? = null
     private var upscaleJob: Job? = null
 
@@ -106,11 +111,6 @@ class PagerPageHolder(
     private var mergedPage1CropRect: android.graphics.RectF? = null
     private var mergedPage2CropRect: android.graphics.RectF? = null
     private var mergedAlreadyCropped: Boolean = false
-
-    /**
-     * Job for loading the page.
-     */
-    private var extraLoadJob: Job? = null
 
     private val detectPanels: DetectPanels by lazy { Injekt.get() }
 
@@ -132,10 +132,6 @@ class PagerPageHolder(
     private var wideCenterPadding: Int = 0
 
     init {
-        // KMK: Dual page loading
-        loadJob = scope.launch { loadPageAndProcessStatus(1) }
-        extraLoadJob = scope.launch { loadPageAndProcessStatus(2) }
-
         onShowOcrPopup = { lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, mediaInfo, block ->
             val sourcePage = block?.let { getPageForBlock(it) } ?: page
             viewer.onShowOcrPopup?.invoke(lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, mediaInfo, sourcePage)
@@ -148,20 +144,17 @@ class PagerPageHolder(
         }
     }
 
-    /**
-     * Called when this view is detached from the window. Unsubscribes any active subscription.
-     */
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!scope.isActive) scope = MainScope()
+        scope.launch { loadPageAndProcessStatus() }
+    }
+
     override fun onDetachedFromWindow() {
+        scope.cancel()
         super.onDetachedFromWindow()
-        loadJob?.cancel()
-        loadJob = null
-        extraLoadJob?.cancel()
-        extraLoadJob = null
-        // Chimahon: Cancel OCR jobs
-        ocrLoadJob?.cancel()
         ocrLoadJob = null
         clearOcr()
-        panelDetectionJob?.cancel()
         panelDetectionJob = null
         cancelUpscale()
     }
@@ -183,36 +176,32 @@ class PagerPageHolder(
         }
     }
 
-    /**
-     * Loads the page and processes changes to the page's status.
-     *
-     * Returns immediately if the page has no PageLoader.
-     * Otherwise, this function does not return. It will continue to process status changes until
-     * the Job is cancelled.
-     */
-    private suspend fun loadPageAndProcessStatus(pageIndex: Int) {
-        // SY -->
-        val page = if (pageIndex == 1) page else extraPage
-        page ?: return
-        // SY <--
-        val loader = page.chapter.pageLoader ?: return
-        supervisorScope {
-            launchIO {
-                loader.loadPage(page)
+    /** Load both pages concurrently, with only one consumer rendering the spread. */
+    private suspend fun loadPageAndProcessStatus() = supervisorScope {
+        val second = extraPage
+        for (target in listOfNotNull(page, second)) {
+            val loader = target.chapter.pageLoader ?: return@supervisorScope
+            launchIO { loader.loadPage(target) }
+        }
+        val secondStatus = second?.statusFlow ?: flowOf(Page.State.Ready)
+        combine(page.statusFlow, secondStatus) { firstState, secondState ->
+            when {
+                firstState is Page.State.Error -> page to firstState
+                second != null && secondState is Page.State.Error -> second to secondState
+                firstState != Page.State.Ready -> page to firstState
+                second != null -> second to secondState
+                else -> page to firstState
             }
-            page.statusFlow.collectLatest { state ->
-                when (state) {
-                    Page.State.Queue -> setQueued()
-                    Page.State.LoadPage -> setLoading()
-                    Page.State.DownloadImage -> {
-                        setDownloading()
-                        page.progressFlow.collectLatest { value ->
-                            progressIndicator?.setProgress(value)
-                        }
-                    }
-                    Page.State.Ready -> setImage()
-                    is Page.State.Error -> setError(state.error)
+        }.distinctUntilChanged().collectLatest { (target, state) ->
+            when (state) {
+                Page.State.Queue -> setQueued()
+                Page.State.LoadPage -> setLoading()
+                Page.State.DownloadImage -> {
+                    setDownloading()
+                    target.progressFlow.collectLatest { progressIndicator?.setProgress(it) }
                 }
+                Page.State.Ready -> setImage()
+                is Page.State.Error -> setError(state.error)
             }
         }
     }
@@ -277,7 +266,7 @@ class PagerPageHolder(
         try {
             val upscalerModel = viewer.config.upscalerModel
             var needsBackgroundUpscale = false
-            val loadResult = withIOContext {
+            suspend fun loadImage() = withIOContext {
                 streamFn().buffered(16).use { source ->
                     // SY -->
                     if (extraPage != null) {
@@ -339,6 +328,11 @@ class PagerPageHolder(
                     }
                 }
             }
+            val loadResult = if (extraPage == null) {
+                loadImage()
+            } else {
+                spreadDecodePermit.withPermit { loadImage() }
+            }
             val imageConfig = Config(
                 zoomDuration = viewer.config.doubleTapAnimDuration,
                 minimumScaleType = viewer.config.imageScaleType,
@@ -374,6 +368,8 @@ class PagerPageHolder(
                     startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig, pageCropRect, viewer.config.imageCropBorders)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)
             withUIContext {
@@ -1124,71 +1120,77 @@ class PagerPageHolder(
             return imageSource
         }
 
-        scope.launch { progressIndicator?.setProgress(96) }
-        if (imageBitmap.height < imageBitmap.width) {
-            imageSource2.close()
-            page.fullPage = true
-            splitDoublePages()
-            return imageSource
-        }
-
-        val decoded2 = decodeImageWithCrop(imageSource2, cropBorders)
-        val imageBitmap2 = decoded2?.first
-        if (imageBitmap2 == null) {
-            imageSource2.close()
-            extraPage?.fullPage = true
-            page.isolatedPage = true
-            splitDoublePages()
-            logcat(LogPriority.ERROR) { "Cannot combine pages" }
-            return imageSource
-        }
-
-        scope.launch { progressIndicator?.setProgress(97) }
-        if (imageBitmap2.height < imageBitmap2.width) {
-            imageSource2.close()
-            extraPage?.fullPage = true
-            page.isolatedPage = true
-            splitDoublePages()
-            return imageSource
-        }
-
-        imageSource.close()
-        imageSource2.close()
-
-        if (cropBorders) {
-            val combined = compositeDoublePageSpread(
-                bmp1 = imageBitmap,
-                bmp2 = imageBitmap2,
-                crop1 = decoded1.second,
-                crop2 = decoded2.second,
-                cropEnabled = true,
-                maxSwapDim = Int.MAX_VALUE,
-                transparentGutter = false,
-            )
-            if (combined != null) {
-                imageBitmap.recycle()
-                imageBitmap2.recycle()
-                val output = Buffer()
-                combined.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())
-                combined.recycle()
-                updateProgress(100)
-                return output
+        try {
+            scope.launch { progressIndicator?.setProgress(96) }
+            if (imageBitmap.height < imageBitmap.width) {
+                imageSource2.close()
+                page.fullPage = true
+                splitDoublePages()
+                return imageSource
             }
-        }
 
-        val isLTR = (viewer is L2RPagerViewer) xor viewer.config.invertDoublePages
-        val centerMargin = calculateCenterMargin(imageBitmap.height, imageBitmap2.height)
+            val decoded2 = decodeImageWithCrop(imageSource2, cropBorders)
+            val imageBitmap2 = decoded2?.first
+            if (imageBitmap2 == null) {
+                imageSource2.close()
+                extraPage?.fullPage = true
+                page.isolatedPage = true
+                splitDoublePages()
+                logcat(LogPriority.ERROR) { "Cannot combine pages" }
+                return imageSource
+            }
 
-        // Store dimensions for the OCR mapper
-        mergedPage1W = imageBitmap.width
-        mergedPage1H = imageBitmap.height
-        mergedPage2W = imageBitmap2.width
-        mergedPage2H = imageBitmap2.height
-        mergedCenterMargin = centerMargin
-        mergedIsLTR = isLTR
+            try {
+                scope.launch { progressIndicator?.setProgress(97) }
+                if (imageBitmap2.height < imageBitmap2.width) {
+                    imageSource2.close()
+                    extraPage?.fullPage = true
+                    page.isolatedPage = true
+                    splitDoublePages()
+                    return imageSource
+                }
 
-        return ImageUtil.mergeBitmaps(imageBitmap, imageBitmap2, isLTR, centerMargin, viewer.config.pageCanvasColor) {
-            updateProgress(it)
+                imageSource.close()
+                imageSource2.close()
+
+                if (cropBorders) {
+                    val combined = compositeDoublePageSpread(
+                        bmp1 = imageBitmap,
+                        bmp2 = imageBitmap2,
+                        crop1 = decoded1.second,
+                        crop2 = decoded2.second,
+                        cropEnabled = true,
+                        maxSwapDim = Int.MAX_VALUE,
+                        transparentGutter = false,
+                    )
+                    if (combined != null) {
+                        val output = Buffer()
+                        combined.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())
+                        combined.recycle()
+                        updateProgress(100)
+                        return output
+                    }
+                }
+
+                val isLTR = (viewer is L2RPagerViewer) xor viewer.config.invertDoublePages
+                val centerMargin = calculateCenterMargin(imageBitmap.height, imageBitmap2.height)
+
+                // Store dimensions for the OCR mapper
+                mergedPage1W = imageBitmap.width
+                mergedPage1H = imageBitmap.height
+                mergedPage2W = imageBitmap2.width
+                mergedPage2H = imageBitmap2.height
+                mergedCenterMargin = centerMargin
+                mergedIsLTR = isLTR
+
+                return ImageUtil.mergeBitmaps(imageBitmap, imageBitmap2, isLTR, centerMargin, viewer.config.pageCanvasColor) {
+                    updateProgress(it)
+                }
+            } finally {
+                if (!imageBitmap2.isRecycled) imageBitmap2.recycle()
+            }
+        } finally {
+            if (!imageBitmap.isRecycled) imageBitmap.recycle()
         }
     }
 
@@ -1211,9 +1213,18 @@ class PagerPageHolder(
         return imageSource
     }
 
-    private fun decodeImage(imageSource: BufferedSource): Bitmap? {
+    private fun decodeImage(imageSource: BufferedSource, sample: Int?): Bitmap? {
         return try {
-            ImageDecoder.newInstance(imageSource.inputStream())?.decode()
+            // Leave the original readable if a wide page requires a single-page fallback.
+            val decoder = ImageDecoder.newInstance(imageSource.peek().inputStream()) ?: return null
+            try {
+                val size = sample ?: spreadSampleSize(
+                    decoder.width, decoder.height, decoder.width, decoder.height, Runtime.getRuntime().maxMemory(),
+                )
+                decoder.decode(sampleSize = size)
+            } finally {
+                decoder.recycle()
+            }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Cannot decode image" }
             null
@@ -1280,8 +1291,9 @@ class PagerPageHolder(
     }
 
     private fun onPageSplit(page: ReaderPage) {
-        val newPage = InsertPage(page)
-        viewer.onPageSplit(page, newPage)
+        scope.launch {
+            viewer.onPageSplit(page, InsertPage(page))
+        }
     }
 
     /**
@@ -1531,16 +1543,20 @@ class PagerPageHolder(
         viewer.activity.hideMenu()
     }
 
+    private fun failedPage(): ReaderPage =
+        extraPage?.takeIf { it.status is Page.State.Error && page.status !is Page.State.Error } ?: page
+
     private fun showErrorLayout(error: Throwable?): ReaderErrorBinding {
         if (errorLayout == null) {
             errorLayout = ReaderErrorBinding.inflate(LayoutInflater.from(context), this, true)
             errorLayout?.actionRetry?.viewer = viewer
             errorLayout?.actionRetry?.setOnClickListener {
-                page.chapter.pageLoader?.retryPage(page)
+                val failed = failedPage()
+                failed.chapter.pageLoader?.retryPage(failed)
             }
         }
 
-        val imageUrl = page.imageUrl
+        val imageUrl = failedPage().imageUrl
         errorLayout?.actionOpenInWebView?.isVisible = imageUrl != null
         if (imageUrl != null) {
             if (imageUrl.startsWith("http", true)) {
