@@ -72,6 +72,8 @@ kotlin {
                     "chimahon/nativeepub/NativeEpub.kt",
                     // No embedded WebView engine on PC: leaf opens the default browser.
                     "eu/kanade/tachiyomi/ui/webview/WebViewScreen.kt",
+                    // Android MediaPlayer + MediaSessionCompat service replaced by desktop stub.
+                    "eu/kanade/tachiyomi/data/condenser/CondensedAudioPlaybackService.kt",
                     "mihon/app/shizuku/ShellInterface.kt",
                 )
                 val hoshiCardDir = mihon.resolve("../hoshi-card")

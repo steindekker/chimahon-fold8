@@ -80,7 +80,7 @@ data class AnkiProfile(
     val ankiDupCheck: Boolean = true,
     val ankiDupScope: String = "deck",
     val ankiDupAction: String = "prevent",
-    val ankiCropMode: String = "full",
+    val ankiCropMode: String = AnkiScreenshotMode.ANIMATED_SCENE.storageValue,
     val ankiCropPreset: String = "full",
     val ankiSyncOnCreate: Boolean = false,
     // Dictionary configuration
@@ -208,7 +208,7 @@ data class AnkiProfile(
             ankiDupCheck = json.optBoolean("ankiDupCheck", true),
             ankiDupScope = json.optString("ankiDupScope", "deck"),
             ankiDupAction = json.optString("ankiDupAction", "prevent"),
-            ankiCropMode = json.optString("ankiCropMode", "full"),
+            ankiCropMode = json.optString("ankiCropMode", AnkiScreenshotMode.ANIMATED_SCENE.storageValue),
             ankiCropPreset = json.optString("ankiCropPreset", "full"),
             ankiSyncOnCreate = json.optBoolean("ankiSyncOnCreate", false),
             dictionaryOrder = json.optJSONArray("dictionaryOrder")
@@ -265,7 +265,7 @@ data class AnkiProfile(
             ankiDupCheck: Boolean = true,
             ankiDupScope: String = "deck",
             ankiDupAction: String = "prevent",
-            ankiCropMode: String = "full",
+            ankiCropMode: String = AnkiScreenshotMode.ANIMATED_SCENE.storageValue,
             ankiCropPreset: String = "full",
             ankiSyncOnCreate: Boolean = false,
             dictionaryOrder: List<String> = emptyList(),

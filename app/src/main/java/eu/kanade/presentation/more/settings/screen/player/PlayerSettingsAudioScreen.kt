@@ -32,6 +32,11 @@ object PlayerSettingsAudioScreen : SearchableSettings {
         val audioChannels = audioPreferences.audioChannels()
         val boostCappreference = audioPreferences.volumeBoostCap()
         val boostCap by boostCappreference.collectAsState()
+        val condenserPaddingPref = audioPreferences.condenserPaddingMillis()
+        val condenserPadding by condenserPaddingPref.collectAsState()
+        val condenserMergeGapPref = audioPreferences.condenserMergeGapMillis()
+        val condenserMergeGap by condenserMergeGapPref.collectAsState()
+        val condenserBitratePref = audioPreferences.condenserBitrateKbps()
 
         return listOf(
             Preference.PreferenceItem.EditTextInfoPreference(
@@ -96,6 +101,40 @@ object PlayerSettingsAudioScreen : SearchableSettings {
                     boostCappreference.set(it)
                     true
                 },
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.pref_condenser_header),
+                preferenceItems = kotlinx.collections.immutable.persistentListOf(
+                    Preference.PreferenceItem.SliderPreference(
+                        value = condenserPadding,
+                        title = stringResource(MR.strings.pref_condenser_padding),
+                        subtitle = stringResource(MR.strings.pref_condenser_padding_summary, condenserPadding),
+                        valueRange = 0..1000,
+                        onValueChanged = {
+                            condenserPaddingPref.set((it / 50) * 50)
+                            true
+                        },
+                    ),
+                    Preference.PreferenceItem.SliderPreference(
+                        value = condenserMergeGap,
+                        title = stringResource(MR.strings.pref_condenser_merge_gap),
+                        subtitle = stringResource(MR.strings.pref_condenser_merge_gap_summary, condenserMergeGap),
+                        valueRange = 0..2000,
+                        onValueChanged = {
+                            condenserMergeGapPref.set((it / 100) * 100)
+                            true
+                        },
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = condenserBitratePref,
+                        title = stringResource(MR.strings.pref_condenser_bitrate),
+                        entries = mapOf(
+                            64 to "64 kbps",
+                            96 to "96 kbps",
+                            128 to "128 kbps",
+                        ).toImmutableMap(),
+                    ),
+                ),
             ),
         )
     }

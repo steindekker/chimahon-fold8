@@ -148,6 +148,6 @@ class AnkiProfileStore(
         val dupCheck: Boolean = true,
         val dupScope: String = "deck",
         val dupAction: String = "prevent",
-        val cropMode: String = "full",
+        val cropMode: String = AnkiScreenshotMode.ANIMATED_SCENE.storageValue,
     )
 }

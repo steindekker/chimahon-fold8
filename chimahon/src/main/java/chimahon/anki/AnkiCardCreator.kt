@@ -310,6 +310,7 @@ object AnkiCardCreator {
         screenshotBytes: ByteArray? = null,
         webImageUrl: String? = null,
         webImageFallbackUrl: String? = null,
+        imageInputs: List<AnkiImageInput>? = null,
         coverBytes: ByteArray? = null,
         sentenceAudioBytes: ByteArray? = null,
         sentenceAudioExtension: String = "m4a",
@@ -485,17 +486,41 @@ object AnkiCardCreator {
                         ).let(hoshiRender::fill)
                     }
             }
-            val screenshotPayload = when {
-                hasScreenshotMarker && !webImageUrl.isNullOrBlank() ->
-                    remoteImageFetcher(webImageUrl)
-                        ?: webImageFallbackUrl
-                            ?.takeIf { it.isNotBlank() && it != webImageUrl }
-                            ?.let { remoteImageFetcher(it) }
-                screenshotBytes != null -> PreparedAnkiMediaPayload(generateScreenshotFilename(screenshotBytes), screenshotBytes)
-                else -> null
+            val resolvedScreenshotPayloads: List<PreparedAnkiMediaPayload> = if (imageInputs != null) {
+                if (!hasScreenshotMarker) {
+                    emptyList()
+                } else {
+                    imageInputs.mapNotNull { input ->
+                        when (input) {
+                            is AnkiImageInput.Bytes -> PreparedAnkiMediaPayload(
+                                generateScreenshotFilename(input.data),
+                                input.data,
+                            )
+                            is AnkiImageInput.Web -> {
+                                remoteImageFetcher(input.url)
+                                    ?: input.fallbackUrl
+                                        ?.takeIf { it.isNotBlank() && it != input.url }
+                                        ?.let { remoteImageFetcher(it) }
+                            }
+                        }
+                    }
+                }
+            } else {
+                listOfNotNull(
+                    when {
+                        hasScreenshotMarker && !webImageUrl.isNullOrBlank() ->
+                            remoteImageFetcher(webImageUrl)
+                                ?: webImageFallbackUrl
+                                    ?.takeIf { it.isNotBlank() && it != webImageUrl }
+                                    ?.let { remoteImageFetcher(it) }
+                        screenshotBytes != null -> PreparedAnkiMediaPayload(generateScreenshotFilename(screenshotBytes), screenshotBytes)
+                        else -> null
+                    },
+                )
             }
             val preparedMedia = PreparedAnkiCardMedia(
-                screenshot = screenshotPayload,
+                screenshot = resolvedScreenshotPayloads.firstOrNull(),
+                extraScreenshots = resolvedScreenshotPayloads.drop(1),
                 cover = if (hasCoverMarker && coverBytes != null) prepareCoverPayload(coverBytes) else null,
                 wordAudio = if (hasWordAudioMarker) prepareWordAudioPayload(result) else null,
                 dictionaryMedia = prepareDictionaryMedia(exportMedia),
@@ -1000,12 +1025,14 @@ object AnkiCardCreator {
     private fun resolveMediaPlaceholders(
         value: String,
         media: CommittedAnkiCardMedia,
-    ): String =
-        value
-            .resolveImagePlaceholder(SCREENSHOT_MEDIA_PLACEHOLDER, media.screenshotFilename)
+    ): String {
+        val allScreenshots = listOfNotNull(media.screenshotFilename) + media.extraScreenshotFilenames
+        return value
+            .resolveImagePlaceholders(SCREENSHOT_MEDIA_PLACEHOLDER, allScreenshots)
             .resolveImagePlaceholder(COVER_MEDIA_PLACEHOLDER, media.coverFilename)
             .resolveSoundPlaceholder(WORD_AUDIO_MEDIA_PLACEHOLDER, media.wordAudioFilename)
             .resolveSoundPlaceholder(SENTENCE_AUDIO_MEDIA_PLACEHOLDER, media.sentenceAudio.filename)
+    }
 
     private fun resolveMediaPlaceholders(
         fields: Map<String, String>,
@@ -1013,6 +1040,14 @@ object AnkiCardCreator {
     ): Map<String, String> = fields.mapValues { (_, value) ->
         resolveMediaPlaceholders(value, media)
     }
+
+    private fun String.resolveImagePlaceholders(placeholder: String, filenames: List<String>): String =
+        if (filenames.isEmpty()) {
+            replace("<img src=\"$placeholder\">", "").replace(placeholder, "")
+        } else {
+            val tags = filenames.joinToString("") { "<img src=\"$it\">" }
+            replace("<img src=\"$placeholder\">", tags).replace(placeholder, filenames.first())
+        }
 
     private fun String.resolveImagePlaceholder(placeholder: String, filename: String?): String =
         if (filename == null) replace("<img src=\"$placeholder\">", "").replace(placeholder, "") else replace(placeholder, filename)

@@ -173,6 +173,12 @@ internal class MediaCaptureService(
         return createSentenceAudioMediaRequest(center - padding, center + padding)
     }
 
+    fun captureActiveAudioInputSpec(): SentenceAudioInputSpec? {
+        val video = getVideo() ?: return null
+        val mpv = readMpvSnapshot()
+        return activeSentenceAudioInput(video, mpv)
+    }
+
     private fun createSentenceAudioMediaRequest(startSeconds: Double?, endSeconds: Double?): AnkiMediaRequest {
         val video = getVideo()
         val mpv = readMpvSnapshot()

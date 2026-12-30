@@ -147,6 +147,15 @@ object Notifications {
     const val ID_DICT_UPDATE_NO_UPDATES = -603
     const val ID_DICT_UPDATE_RESULT = -604
 
+    /**
+     * Notification channels and ids used for Audio Condenser and Condensed Audio playback.
+     */
+    const val CHANNEL_AUDIO_CONDENSER = "audio_condenser_channel"
+    const val ID_AUDIO_CONDENSER_PROGRESS = -610
+    const val ID_AUDIO_CONDENSER_COMPLETE = -611
+    const val CHANNEL_CONDENSED_PLAYBACK = "condensed_audio_playback_channel"
+    const val ID_CONDENSED_PLAYBACK = -612
+
     private val deprecatedChannels = listOf(
         "downloader_channel",
         "downloader_complete_channel",
@@ -201,6 +210,14 @@ object Notifications {
                 },
                 buildNotificationChannel(CHANNEL_TORRENT_SERVER, IMPORTANCE_LOW) {
                     setName("Torrent server")
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_AUDIO_CONDENSER, IMPORTANCE_LOW) {
+                    setName("Audio condenser")
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_CONDENSED_PLAYBACK, IMPORTANCE_LOW) {
+                    setName("Condensed audio player")
                     setShowBadge(false)
                 },
                 buildNotificationChannel(CHANNEL_LIBRARY_PROGRESS, IMPORTANCE_LOW) {

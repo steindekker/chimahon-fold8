@@ -55,6 +55,7 @@
         tools:ignore="ProtectedPermissions" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- AnkiDroid and AnkiDroid-API-compatible forks -->
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
@@ -442,6 +443,16 @@
             android:name=".ui.dictionary.ScreenLookupService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".data.condenser.AudioCondenserService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".data.condenser.CondensedAudioPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".ui.dictionary.ScreenLookupTileService"

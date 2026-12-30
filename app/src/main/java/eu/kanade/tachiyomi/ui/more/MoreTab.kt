@@ -30,7 +30,10 @@ import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.DiscordScreen
 import eu.kanade.tachiyomi.data.animedownload.AnimeDownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.condenser.CondensedAudioPlaybackService
+import eu.kanade.tachiyomi.data.condenser.CondensedAudioRepository
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
+import eu.kanade.tachiyomi.ui.condenser.CondensedAudioScreen
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupServiceState
@@ -78,6 +81,18 @@ data object MoreTab : Tab {
         val screenModel = rememberScreenModel { MoreScreenModel() }
         val downloadQueueState by screenModel.downloadQueueState.collectAsState()
         val screenLookupActive by ScreenLookupServiceState.isRunning.collectAsState()
+        val condensedTracks by CondensedAudioRepository.tracks.collectAsState()
+        val condensedPlayback by CondensedAudioPlaybackService.state.collectAsState()
+        LaunchedEffect(Unit) {
+            CondensedAudioRepository.refresh(context)
+        }
+        val condensedAudioSubtitle = when {
+            condensedPlayback.track != null && condensedPlayback.isPlaying ->
+                stringResource(MR.strings.condensed_audio_playing, condensedPlayback.track!!.animeTitle)
+            condensedTracks.isNotEmpty() ->
+                stringResource(MR.strings.condensed_audio_track_count, condensedTracks.size)
+            else -> null
+        }
         MoreScreen(
             downloadQueueStateProvider = { downloadQueueState },
             downloadedOnly = screenModel.downloadedOnly,
@@ -101,6 +116,8 @@ data object MoreTab : Tab {
             }(),
             // SY <--
             onClickDownloadQueue = { navigator.push(DownloadQueueScreen) },
+            onClickCondensedAudio = { navigator.push(CondensedAudioScreen()) },
+            condensedAudioSubtitle = condensedAudioSubtitle,
             onClickCategories = { navigator.push(CategoryScreen()) },
             onClickStats = { navigator.push(StatsScreen()) },
             onClickDataAndStorage = { navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage)) },

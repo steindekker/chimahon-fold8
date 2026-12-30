@@ -3118,6 +3118,63 @@ class PlayerViewModel @JvmOverloads constructor(
 
     internal fun createVideoOcrAudioMediaRequest() = mediaCapture.createVideoOcrAudioMediaRequest()
 
+    fun condenseCurrentEpisodeAudio() {
+        val selected = selectedSubtitles.value
+        val (trackType, rawJson) = when {
+            selected.first != -1 -> SubtitleListTrack.Primary to runCatching {
+                MPVLib.getPropertyString("sub-lines")
+            }.getOrNull()
+            selected.second != -1 -> SubtitleListTrack.Secondary to runCatching {
+                MPVLib.getPropertyString("secondary-sub-lines")
+            }.getOrNull()
+            else -> SubtitleListTrack.Primary to null
+        }
+        val filterOptions = subtitlePreferences.subtitleRegexFilterOptions()
+        val cues = prepareSubtitleCues(decodeSubtitleCues(rawJson, subtitleJson), filterOptions)
+        if (cues.isEmpty()) {
+            activity.toast(MR.strings.condensed_audio_no_subtitles)
+            return
+        }
+        val inputSpec = mediaCapture.captureActiveAudioInputSpec()
+        if (inputSpec == null) {
+            activity.toast(MR.strings.condensed_audio_no_source)
+            return
+        }
+        val anime = currentAnime.value
+        val episode = currentEpisode.value
+        val source = currentSource.value
+        val timing = currentSubtitleListTiming(trackType)
+        val originalDurationSeconds = activity.player.duration?.toDouble()?.takeIf { it > 0.0 }
+            ?: duration.value.toDouble().takeIf { it > 0.0 }
+        val audioPreferences = Injekt.get<eu.kanade.tachiyomi.ui.player.settings.AudioPreferences>()
+        val paddingMillis = audioPreferences.condenserPaddingMillis().get()
+        val mergeGapMillis = audioPreferences.condenserMergeGapMillis().get()
+        val bitrateKbps = audioPreferences.condenserBitrateKbps().get()
+        val appContext = activity.applicationContext
+
+        activity.toast(MR.strings.condensed_audio_started)
+        viewModelScope.launchIO {
+            val coverBytes = loadCurrentAnimeCoverBytes()
+            val request = eu.kanade.tachiyomi.data.condenser.CondenseJobRequest(
+                animeId = anime?.id,
+                sourceId = source?.id,
+                sourceLang = source?.lang.orEmpty(),
+                animeTitle = anime?.title?.takeIf { it.isNotBlank() } ?: "Video",
+                episodeName = episode?.name.orEmpty(),
+                episodeNumber = episode?.episode_number?.takeIf { it >= 0f },
+                input = inputSpec,
+                cues = cues,
+                timing = timing,
+                originalDurationSeconds = originalDurationSeconds,
+                paddingMillis = paddingMillis,
+                mergeGapMillis = mergeGapMillis,
+                bitrateKbps = bitrateKbps,
+                coverBytes = coverBytes,
+            )
+            eu.kanade.tachiyomi.data.condenser.AudioCondenserService.start(appContext, request)
+        }
+    }
+
     suspend fun captureAnimatedVideoForAnki(startSeconds: Double?, endSeconds: Double?): ByteArray? =
         mediaCapture.captureAnimatedVideoForAnki(startSeconds, endSeconds)
 

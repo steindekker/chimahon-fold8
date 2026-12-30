@@ -260,7 +260,7 @@ class DictionaryPreferences(
     fun legacyAnkiDuplicateScope() = preferenceStore.getString("pref_anki_duplicate_scope", "deck")
     fun legacyAnkiDuplicateAction() = preferenceStore.getString("pref_anki_duplicate_action", "prevent")
     fun legacyAnkiDefaultTags() = preferenceStore.getString("pref_anki_default_tags", "chimahon")
-    fun legacyAnkiCropMode() = preferenceStore.getString("pref_dict_anki_crop_mode", "full")
+    fun legacyAnkiCropMode() = preferenceStore.getString("pref_dict_anki_crop_mode", chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue)
 
     // -------------------------------------------------------------------------
     // Dictionary display names (dirName → displayName, stored as JSON map)

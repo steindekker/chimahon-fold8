@@ -868,7 +868,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         popupSelection: String? = null,
         forceOpen: Boolean = false,
         sentenceOverride: String? = null,
-        imageOverride: eu.kanade.tachiyomi.ui.dictionary.MineImageChoice? = null,
+        imageOverrides: List<eu.kanade.tachiyomi.ui.dictionary.MineImageChoice>? = null,
     ) {
         val result = results.getOrNull(index) ?: return
         val expression = result.term.expression
@@ -930,7 +930,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         val shouldUseCropMode = screenshotFieldMapped &&
             cropMode == "crop" &&
             onCropTriggered != null &&
-            (imageOverride == null || imageOverride == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot)
+            (imageOverrides == null || (imageOverrides.size == 1 && imageOverrides.first() == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot))
 
         if (shouldUseCropMode) {
             pendingAnkiExpressions = pendingAnkiExpressions + expression
@@ -1015,36 +1015,68 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             pendingAnkiExpressions = pendingAnkiExpressions + expression
             miningScope.launch {
                 try {
-                    val webImage = imageOverride as? eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web
-                    val webImageUrl = webImage?.url
-                    val webImageFallbackUrl = webImage?.fallbackUrl
-                    val resolvedCoverBytes = when (imageOverride) {
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None -> null
-                        is eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web -> null
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover -> onRequestCover?.invoke()
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot, null ->
-                            if (coverFieldMapped) onRequestCover?.invoke() else null
-                    }
-                    val screenshotBytes = when (imageOverride) {
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None -> null
-                        is eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web -> null
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover ->
-                            if (screenshotFieldMapped) resolvedCoverBytes else null
-                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot, null -> {
-                            val encoding = if (screenshotFieldMapped && cropMode != "no_screenshot") {
-                                onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it) }
+                    val activeOverrides = imageOverrides?.filterNot { it == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None }
+                    val wantsCover = activeOverrides == null ||
+                        eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover in activeOverrides ||
+                        (activeOverrides.size == 1 && (activeOverrides.first() == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot || activeOverrides.first() == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.AnimatedScene) && coverFieldMapped)
+                    val resolvedCoverBytes = if (wantsCover) onRequestCover?.invoke() else null
+
+                    var cachedStillBytes: ByteArray? = null
+                    var stillLoaded = false
+                    suspend fun loadStillScreenshotBytes(): ByteArray? {
+                        if (!stillLoaded) {
+                            stillLoaded = true
+                            cachedStillBytes = if (screenshotFieldMapped && cropMode != "no_screenshot") {
+                                onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it).bytes }
                             } else {
                                 null
                             }
-                            if (
-                                cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
-                                onRequestAnimatedScene != null
-                            ) {
-                                onRequestAnimatedScene.invoke()
-                            } else {
-                                encoding?.bytes
+                        }
+                        return cachedStillBytes
+                    }
+
+                    var cachedAnimatedBytes: ByteArray? = null
+                    var animatedLoaded = false
+                    suspend fun loadAnimatedSceneBytes(): ByteArray? {
+                        if (!animatedLoaded) {
+                            animatedLoaded = true
+                            cachedAnimatedBytes = onRequestAnimatedScene?.invoke() ?: loadStillScreenshotBytes()
+                        }
+                        return cachedAnimatedBytes
+                    }
+
+                    val imageInputs: List<chimahon.anki.AnkiImageInput>? = if (activeOverrides != null) {
+                        if (!screenshotFieldMapped) {
+                            emptyList()
+                        } else {
+                            activeOverrides.mapNotNull { choice ->
+                                when (choice) {
+                                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None -> null
+                                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.AnimatedScene ->
+                                        loadAnimatedSceneBytes()?.let { chimahon.anki.AnkiImageInput.Bytes(it) }
+                                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot ->
+                                        loadStillScreenshotBytes()?.let { chimahon.anki.AnkiImageInput.Bytes(it) }
+                                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover ->
+                                        resolvedCoverBytes?.let { chimahon.anki.AnkiImageInput.Bytes(it) }
+                                    is eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web ->
+                                        chimahon.anki.AnkiImageInput.Web(choice.url, choice.fallbackUrl)
+                                }
                             }
                         }
+                    } else {
+                        null
+                    }
+                    val screenshotBytes = if (activeOverrides == null) {
+                        if (
+                            cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
+                            onRequestAnimatedScene != null
+                        ) {
+                            loadAnimatedSceneBytes()
+                        } else {
+                            loadStillScreenshotBytes()
+                        }
+                    } else {
+                        null
                     }
                     val coverBytes = if (coverFieldMapped) resolvedCoverBytes else null
                     val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
@@ -1067,8 +1099,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         media = mediaInfo,
                         glossaryIndex = glossaryIndex,
                         screenshotBytes = screenshotBytes,
-                        webImageUrl = webImageUrl,
-                        webImageFallbackUrl = webImageFallbackUrl,
+                        imageInputs = imageInputs,
                         coverBytes = coverBytes,
                         sentenceAudioBytes = sentenceAudioBytes,
                         selection = result.matched,
@@ -2111,8 +2142,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             term = req.term,
             currentSentence = req.currentSentence,
             screenshotLoader = screenshotLoader,
+            offersAnimatedScene = screenshotFieldMapped && cropMode != "no_screenshot" && onRequestAnimatedScene != null,
             coverLoader = coverLoader,
-            onConfirm = { pickedSentence, imageChoice ->
+            onConfirm = { pickedSentence, selectedImages ->
                 performAnkiLookup(
                     index = req.index,
                     glossaryIndex = req.glossaryIndex,
@@ -2120,7 +2152,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     popupSelection = req.popupSelection,
                     forceOpen = false,
                     sentenceOverride = pickedSentence,
-                    imageOverride = imageChoice,
+                    imageOverrides = selectedImages,
                 )
                 pendingMineOptions = null
             },

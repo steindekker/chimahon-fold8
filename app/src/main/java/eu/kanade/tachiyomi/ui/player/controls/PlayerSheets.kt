@@ -92,6 +92,7 @@ fun PlayerSheets(
     // More sheet
     sleepTimerTimeRemaining: Int,
     onStartSleepTimer: (Int) -> Unit,
+    onCondenseAudio: () -> Unit,
     buttons: ImmutableList<CustomButton>,
 
     // Screenshot sheet
@@ -188,6 +189,7 @@ fun PlayerSheets(
                 onStartTimer = onStartSleepTimer,
                 onDismissRequest = onDismissRequest,
                 onEnterFiltersPanel = { onOpenPanel(Panels.VideoFilters) },
+                onCondenseAudio = onCondenseAudio,
                 customButtons = buttons,
             )
         }

@@ -558,8 +558,7 @@ data object DictionaryTab : Tab {
             selectedDict: String?,
             popupSelection: String?,
             sentenceOverride: String = "",
-            webImageUrl: String? = null,
-            webImageFallbackUrl: String? = null,
+            imageInputs: List<chimahon.anki.AnkiImageInput>? = null,
         ) {
             val result = results.getOrNull(resultIndex) ?: return
             val frameIndex = activeTabIndex
@@ -580,8 +579,7 @@ data object DictionaryTab : Tab {
                         dupAction = ankiDupAction,
                         sentence = sentenceOverride,
                         offset = -1,
-                        webImageUrl = webImageUrl,
-                        webImageFallbackUrl = webImageFallbackUrl,
+                        imageInputs = imageInputs,
                         glossaryIndex = glossaryIndex,
                         popupSelection = popupSelection,
                         selectedDict = selectedDict,
@@ -1037,16 +1035,19 @@ data object DictionaryTab : Tab {
             MineWithOptionsSheet(
                 term = req.term,
                 currentSentence = null,
-                onConfirm = { pickedSentence, imageChoice ->
-                    val webImage = imageChoice as? MineImageChoice.Web
+                onConfirm = { pickedSentence, selectedImages ->
+                    val inputs = selectedImages.mapNotNull { choice ->
+                        (choice as? MineImageChoice.Web)?.let {
+                            chimahon.anki.AnkiImageInput.Web(it.url, it.fallbackUrl)
+                        }
+                    }
                     performAnkiAdd(
                         resultIndex = req.resultIndex,
                         glossaryIndex = req.glossaryIndex,
                         selectedDict = req.selectedDict,
                         popupSelection = req.popupSelection,
                         sentenceOverride = pickedSentence.orEmpty(),
-                        webImageUrl = webImage?.url,
-                        webImageFallbackUrl = webImage?.fallbackUrl,
+                        imageInputs = inputs,
                     )
                     pendingMineOptions = null
                 },

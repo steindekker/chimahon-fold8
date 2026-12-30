@@ -1820,9 +1820,11 @@ fun DesktopPlayerScreen(
         activePanel != Panels.None
     val hasOverlay = hasMenuOverlay || lookupRequest != null
 
-    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsVisible by remember { mutableStateOf(false) }
     var isHoveringControls by remember { mutableStateOf(false) }
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
+    var cursorVisible by remember { mutableStateOf(true) }
+    var cursorMoveTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(controlsVisible, controlsInteractionTick, isPaused, isSeekingSlider, hasMenuOverlay, isHoveringControls, lookupRequest) {
         if (lookupRequest != null) {
@@ -1834,9 +1836,22 @@ fun DesktopPlayerScreen(
             return@LaunchedEffect
         }
         if (controlsVisible) {
-            kotlinx.coroutines.delay(2200L)
+            kotlinx.coroutines.delay(1500L)
             if (!isSeekingSlider && !hasMenuOverlay && !isHoveringControls) {
                 controlsVisible = false
+            }
+        }
+    }
+
+    LaunchedEffect(cursorVisible, cursorMoveTick, controlsVisible, hasOverlay) {
+        if (controlsVisible || hasOverlay) {
+            cursorVisible = true
+            return@LaunchedEffect
+        }
+        if (cursorVisible) {
+            kotlinx.coroutines.delay(2200L)
+            if (!controlsVisible && !hasOverlay) {
+                cursorVisible = false
             }
         }
     }
@@ -1877,7 +1892,7 @@ fun DesktopPlayerScreen(
             java.awt.Toolkit.getDefaultToolkit().createCustomCursor(img, java.awt.Point(0, 0), "blank_player_cursor"),
         )
     }
-    val hideCursor = useGlRender && !controlsVisible && !hasOverlay
+    val hideCursor = useGlRender && !cursorVisible && !controlsVisible && !hasOverlay
 
     Box(
         modifier = Modifier
@@ -1889,13 +1904,28 @@ fun DesktopPlayerScreen(
                 syncDesktopDisplayMetrics(context, coords.size.width, coords.size.height)
             }
             .pointerInput(Unit) {
+                val bottomHoverZonePx = 84.dp.toPx()
                 awaitPointerEventScope {
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         if (ev.type == PointerEventType.Move || ev.type == PointerEventType.Enter) {
-                            if (lookupRequest == null) {
-                                controlsVisible = true
-                                controlsInteractionTick++
+                            cursorVisible = true
+                            cursorMoveTick++
+                            val pos = ev.changes.firstOrNull()?.position
+                            val inBottomZone = pos != null && size.height > 0 &&
+                                pos.y >= (size.height - bottomHoverZonePx).coerceAtLeast(0f)
+                            if (lookupRequest == null && inBottomZone && pos != null) {
+                                val canvasX = pos.x - videoOrigin.x
+                                val canvasY = pos.y - videoOrigin.y
+                                val overSubtitle = !controlsVisible &&
+                                    mpvInitialized &&
+                                    readCurrentSubtitleGeometries().any { (property, geom) ->
+                                        geom.lookupAt(canvasX, canvasY, size.width, size.height, property) != null
+                                    }
+                                if (!overSubtitle) {
+                                    controlsVisible = true
+                                    controlsInteractionTick++
+                                }
                             }
                         } else if (ev.type == PointerEventType.Exit) {
                             isHoveringControls = false

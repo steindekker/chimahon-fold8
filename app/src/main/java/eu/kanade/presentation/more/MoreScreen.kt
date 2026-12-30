@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.GetApp
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.NewReleases
@@ -75,6 +76,8 @@ fun MoreScreen(
     moreTabKeys: List<String>,
     // SY <--
     onClickDownloadQueue: () -> Unit,
+    onClickCondensedAudio: () -> Unit,
+    condensedAudioSubtitle: String?,
     onClickCategories: () -> Unit,
     onClickStats: () -> Unit,
     onClickDataAndStorage: () -> Unit,
@@ -164,6 +167,14 @@ fun MoreScreen(
                     },
                     icon = Icons.Outlined.GetApp,
                     onPreferenceClick = onClickDownloadQueue,
+                )
+            }
+            item {
+                TextPreferenceWidget(
+                    title = stringResource(MR.strings.condensed_audio_title),
+                    subtitle = condensedAudioSubtitle,
+                    icon = Icons.Outlined.Headphones,
+                    onPreferenceClick = onClickCondensedAudio,
                 )
             }
             item {

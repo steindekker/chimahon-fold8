@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardAlt
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Schedule
@@ -88,6 +89,7 @@ fun MoreSheet(
     onStartTimer: (Int) -> Unit,
     onDismissRequest: () -> Unit,
     onEnterFiltersPanel: () -> Unit,
+    onCondenseAudio: () -> Unit,
     customButtons: ImmutableList<CustomButton>,
     modifier: Modifier = Modifier,
 ) {
@@ -157,6 +159,18 @@ fun MoreSheet(
                     }
                 }
             }
+
+            FilterChip(
+                selected = false,
+                onClick = {
+                    onDismissRequest()
+                    onCondenseAudio()
+                },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Default.Headphones, contentDescription = null)
+                },
+                label = { Text(text = stringResource(MR.strings.condensed_audio_condense_action)) },
+            )
 
             Text(stringResource(MR.strings.player_hwdec_mode))
             LazyRow(

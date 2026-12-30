@@ -13,6 +13,11 @@ class AudioPreferences(
     fun audioChannels() = preferenceStore.getEnum("pref_audio_config", AudioChannels.AutoSafe)
     fun volumeBoostCap() = preferenceStore.getInt("pref_audio_volume_boost_cap", 30)
 
+    // Audio condenser
+    fun condenserPaddingMillis() = preferenceStore.getInt("pref_audio_condenser_padding_ms", 250)
+    fun condenserMergeGapMillis() = preferenceStore.getInt("pref_audio_condenser_merge_gap_ms", 500)
+    fun condenserBitrateKbps() = preferenceStore.getInt("pref_audio_condenser_bitrate_kbps", 96)
+
     // Non-preferences
 
     fun audioDelay() = preferenceStore.getInt("pref_audio_delay", 0)

@@ -6,10 +6,12 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,9 +63,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -106,6 +115,9 @@ internal sealed interface MineImageChoice {
 
     /** The current page/frame/photo screenshot — only offered when the surface carries one. */
     data object Screenshot : MineImageChoice
+
+    /** An animated AVIF clip of the current video scene — default on video surfaces. */
+    data object AnimatedScene : MineImageChoice
 }
 
 internal data class MineWithOptionsUiState(
@@ -149,10 +161,11 @@ internal fun currentSentenceHighlights(
 @Composable
 internal fun MineWithOptionsSheet(
     term: String,
-    onConfirm: (selectedSentence: String?, image: MineImageChoice) -> Unit,
+    onConfirm: (selectedSentence: String?, images: List<MineImageChoice>) -> Unit,
     onDismiss: () -> Unit,
     currentSentence: ExampleSentence? = null,
     screenshotLoader: (suspend () -> Bitmap?)? = null,
+    offersAnimatedScene: Boolean = false,
     coverLoader: (suspend () -> ByteArray?)? = null,
     exampleSentenceSource: ExampleSentenceSource = remember { MassifExampleSentenceSource() },
     localSentenceSource: LocalExampleSentenceSource = remember { LocalExampleSentenceSource.fromCurrentPack() },
@@ -215,21 +228,37 @@ internal fun MineWithOptionsSheet(
     var step by remember(term) { mutableStateOf(MineStep.Sentence) }
     val offersScreenshot = screenshotLoader != null
     val offersCover = coverLoader != null
-    // Default to screenshot, else cover, else None — matching Hoshi Reader.
-    var imageChoice by remember(term, offersScreenshot, offersCover) {
-        mutableStateOf<MineImageChoice>(
+    // Default to animated scene on video, else screenshot, else cover, else empty (None).
+    var selectedImages by remember(term, offersAnimatedScene, offersScreenshot, offersCover) {
+        mutableStateOf<List<MineImageChoice>>(
             when {
-                offersScreenshot -> MineImageChoice.Screenshot
-                offersCover -> MineImageChoice.Cover
-                else -> MineImageChoice.None
+                offersAnimatedScene -> listOf(MineImageChoice.AnimatedScene)
+                offersScreenshot -> listOf(MineImageChoice.Screenshot)
+                offersCover -> listOf(MineImageChoice.Cover)
+                else -> emptyList()
             },
         )
+    }
+
+    val selectSingleImage: (MineImageChoice) -> Unit = { choice ->
+        selectedImages = if (choice == MineImageChoice.None) emptyList() else listOf(choice)
+    }
+    val toggleImageMultiSelect: (MineImageChoice) -> Unit = { choice ->
+        if (choice == MineImageChoice.None) {
+            selectedImages = emptyList()
+        } else {
+            selectedImages = if (choice in selectedImages) {
+                selectedImages.filterNot { it == choice }
+            } else {
+                selectedImages + choice
+            }
+        }
     }
 
     val isDesktopLayout = LocalConfiguration.current.screenWidthDp >= DESKTOP_MIN_WIDTH_DP
 
     val confirmSelection: () -> Unit = {
-        onConfirm(options.getOrNull(selectedOption)?.picked(), imageChoice)
+        onConfirm(options.getOrNull(selectedOption)?.picked(), selectedImages)
     }
 
     if (isDesktopLayout) {
@@ -241,9 +270,11 @@ internal fun MineWithOptionsSheet(
                 onSelectOption = { selectedOption = it },
                 state = state,
                 screenshotLoader = screenshotLoader,
+                offersAnimatedScene = offersAnimatedScene,
                 coverLoader = coverLoader,
-                imageChoice = imageChoice,
-                onSelectImage = { imageChoice = it },
+                selectedImages = selectedImages,
+                onSelectImage = selectSingleImage,
+                onToggleImageMultiSelect = toggleImageMultiSelect,
                 onConfirm = confirmSelection,
                 onDismiss = onDismiss,
             )
@@ -354,16 +385,19 @@ internal fun MineWithOptionsSheet(
                         }
                     }
                 } else {
+                    val imageHeader = stringResource(MR.strings.mine_with_options_image_section)
                     Text(
-                        text = stringResource(MR.strings.mine_with_options_image_section),
+                        text = if (selectedImages.size > 1) "$imageHeader (${selectedImages.size})" else imageHeader,
                         style = MaterialTheme.typography.labelLarge,
                     )
                     ImageStep(
                         state = state,
                         screenshotLoader = screenshotLoader,
+                        offersAnimatedScene = offersAnimatedScene,
                         coverLoader = coverLoader,
-                        selected = imageChoice,
-                        onSelect = { imageChoice = it },
+                        selectedImages = selectedImages,
+                        onSelect = selectSingleImage,
+                        onToggleMultiSelect = toggleImageMultiSelect,
                     )
                 }
             }
@@ -395,7 +429,7 @@ internal fun MineWithOptionsSheet(
                         Text(stringResource(MR.strings.mine_with_options_back))
                     }
                     Button(
-                        onClick = { onConfirm(options.getOrNull(selectedOption)?.picked(), imageChoice) },
+                        onClick = confirmSelection,
                         modifier = Modifier.testTag("mine-with-options-add"),
                     ) {
                         Text(stringResource(MR.strings.mine_with_options_add))
@@ -465,9 +499,11 @@ private fun DesktopMineWithOptionsContent(
     onSelectOption: (Int) -> Unit,
     state: MineWithOptionsUiState,
     screenshotLoader: (suspend () -> Bitmap?)?,
+    offersAnimatedScene: Boolean,
     coverLoader: (suspend () -> ByteArray?)?,
-    imageChoice: MineImageChoice,
+    selectedImages: List<MineImageChoice>,
     onSelectImage: (MineImageChoice) -> Unit,
+    onToggleImageMultiSelect: (MineImageChoice) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -594,17 +630,20 @@ private fun DesktopMineWithOptionsContent(
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val desktopImageHeader = stringResource(MR.strings.mine_with_options_image_section)
                 Text(
-                    text = stringResource(MR.strings.mine_with_options_image_section),
+                    text = if (selectedImages.size > 1) "$desktopImageHeader (${selectedImages.size})" else desktopImageHeader,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 ImageStep(
                     state = state,
                     screenshotLoader = screenshotLoader,
+                    offersAnimatedScene = offersAnimatedScene,
                     coverLoader = coverLoader,
-                    selected = imageChoice,
+                    selectedImages = selectedImages,
                     onSelect = onSelectImage,
+                    onToggleMultiSelect = onToggleImageMultiSelect,
                     columns = DESKTOP_IMAGE_GRID_COLUMNS,
                     showSourceBadges = true,
                 )
@@ -642,27 +681,51 @@ private fun DesktopMineWithOptionsContent(
 private fun ImageStep(
     state: MineWithOptionsUiState,
     screenshotLoader: (suspend () -> Bitmap?)?,
+    offersAnimatedScene: Boolean = false,
     coverLoader: (suspend () -> ByteArray?)?,
-    selected: MineImageChoice,
+    selectedImages: List<MineImageChoice>,
     onSelect: (MineImageChoice) -> Unit,
+    onToggleMultiSelect: (MineImageChoice) -> Unit,
     columns: Int = IMAGE_GRID_COLUMNS,
     showSourceBadges: Boolean = false,
 ) {
     ImageOptionRow(
         testTag = "mine-with-options-image-none",
         label = stringResource(MR.strings.mine_with_options_image_none),
-        selected = selected == MineImageChoice.None,
+        selected = selectedImages.isEmpty(),
         onSelect = { onSelect(MineImageChoice.None) },
     )
-    val selectedUrl = (selected as? MineImageChoice.Web)?.url
+    val showSelectionOrder = selectedImages.size > 1
     val coverDescription = stringResource(MR.strings.mine_with_options_image_cover)
     val screenshotDescription = stringResource(MR.strings.mine_with_options_image_screenshot)
-    val leadingTiles = (if (screenshotLoader != null) 1 else 0) + (if (coverLoader != null) 1 else 0)
+    val animatedDescription = stringResource(MR.strings.pref_anki_screenshot_animated_scene)
+    val leadingTiles = (if (offersAnimatedScene) 1 else 0) +
+        (if (screenshotLoader != null) 1 else 0) +
+        (if (coverLoader != null) 1 else 0)
     val maxTiles = columns * IMAGE_GRID_ROWS
     val webImages = state.imageCandidates.take((maxTiles - leadingTiles).coerceAtLeast(0))
 
     val tiles: List<@Composable () -> Unit> = buildList {
+        if (offersAnimatedScene) {
+            val order = selectedImages.indexOf(MineImageChoice.AnimatedScene).takeIf { it >= 0 }?.plus(1)
+            add {
+                Thumb(
+                    cacheKey = Pair("animated_scene", screenshotLoader),
+                    loadBitmap = {
+                        runCatching { screenshotLoader?.invoke()?.asImageBitmap() }.getOrNull()
+                    },
+                    contentDescription = animatedDescription,
+                    selected = order != null,
+                    selectionOrder = if (showSelectionOrder) order else null,
+                    onSelect = { onSelect(MineImageChoice.AnimatedScene) },
+                    onToggleMultiSelect = { onToggleMultiSelect(MineImageChoice.AnimatedScene) },
+                    badge = "AVIF",
+                    modifier = Modifier.testTag("mine-with-options-image-animated"),
+                )
+            }
+        }
         if (screenshotLoader != null) {
+            val order = selectedImages.indexOf(MineImageChoice.Screenshot).takeIf { it >= 0 }?.plus(1)
             add {
                 Thumb(
                     cacheKey = screenshotLoader,
@@ -670,14 +733,17 @@ private fun ImageStep(
                         runCatching { screenshotLoader()?.asImageBitmap() }.getOrNull()
                     },
                     contentDescription = screenshotDescription,
-                    selected = selected == MineImageChoice.Screenshot,
+                    selected = order != null,
+                    selectionOrder = if (showSelectionOrder) order else null,
                     onSelect = { onSelect(MineImageChoice.Screenshot) },
+                    onToggleMultiSelect = { onToggleMultiSelect(MineImageChoice.Screenshot) },
                     badge = if (showSourceBadges) screenshotDescription else null,
                     modifier = Modifier.testTag("mine-with-options-image-screenshot"),
                 )
             }
         }
         if (coverLoader != null) {
+            val order = selectedImages.indexOf(MineImageChoice.Cover).takeIf { it >= 0 }?.plus(1)
             add {
                 Thumb(
                     cacheKey = coverLoader,
@@ -689,22 +755,30 @@ private fun ImageStep(
                         }.getOrNull()
                     },
                     contentDescription = coverDescription,
-                    selected = selected == MineImageChoice.Cover,
+                    selected = order != null,
+                    selectionOrder = if (showSelectionOrder) order else null,
                     onSelect = { onSelect(MineImageChoice.Cover) },
+                    onToggleMultiSelect = { onToggleMultiSelect(MineImageChoice.Cover) },
                     badge = if (showSourceBadges) coverDescription else null,
                     modifier = Modifier.testTag("mine-with-options-image-cover"),
                 )
             }
         }
         webImages.forEach { candidate ->
+            val webChoice = MineImageChoice.Web(candidate.fullUrl, candidate.thumbUrl)
+            val order = selectedImages.indexOfFirst {
+                it is MineImageChoice.Web && it.url == candidate.fullUrl
+            }.takeIf { it >= 0 }?.plus(1)
             add {
                 Thumb(
                     cacheKey = candidate.thumbUrl,
                     cached = WebThumbBitmapCache.get(candidate.thumbUrl),
                     loadBitmap = { WebThumbBitmapCache.load(candidate.thumbUrl) },
                     contentDescription = candidate.title.ifBlank { candidate.fullUrl },
-                    selected = selectedUrl == candidate.fullUrl,
-                    onSelect = { onSelect(MineImageChoice.Web(candidate.fullUrl, candidate.thumbUrl)) },
+                    selected = order != null,
+                    selectionOrder = if (showSelectionOrder) order else null,
+                    onSelect = { onSelect(webChoice) },
+                    onToggleMultiSelect = { onToggleMultiSelect(webChoice) },
                 )
             }
         }
@@ -767,6 +841,7 @@ private sealed interface ThumbState {
     data object Failed : ThumbState
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Thumb(
     cacheKey: Any?,
@@ -774,11 +849,15 @@ private fun Thumb(
     contentDescription: String,
     selected: Boolean,
     onSelect: () -> Unit,
+    onToggleMultiSelect: () -> Unit,
     modifier: Modifier = Modifier,
+    selectionOrder: Int? = null,
     cached: ImageBitmap? = null,
     loading: Boolean = false,
     badge: String? = null,
 ) {
+    val haptic = LocalHapticFeedback.current
+    var lastPressHadCtrl by remember { mutableStateOf(false) }
     val thumb by produceState<ThumbState>(
         cached?.let { ThumbState.Loaded(it) } ?: ThumbState.Loading,
         cacheKey,
@@ -800,7 +879,29 @@ private fun Thumb(
                     Modifier
                 },
             )
-            .clickable(onClick = onSelect),
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.type == PointerEventType.Press) {
+                            lastPressHadCtrl = ev.keyboardModifiers.isCtrlPressed
+                        }
+                    }
+                }
+            }
+            .combinedClickable(
+                onClick = {
+                    if (lastPressHadCtrl) {
+                        onToggleMultiSelect()
+                    } else {
+                        onSelect()
+                    }
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleMultiSelect()
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         when (val s = thumb) {
@@ -816,6 +917,22 @@ private fun Thumb(
                     .matchParentSize()
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
+        }
+        if (selectionOrder != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(22.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = selectionOrder.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
         }
         if (!badge.isNullOrBlank()) {
             Text(

@@ -1942,4 +1942,20 @@
     <string name="library_hidden_manga">Hidden manga</string>
     <string name="manga_hidden_snackbar">Hidden from library</string>
     <string name="manga_unhidden_snackbar">Shown in library</string>
+
+    <!-- Audio Condenser -->
+    <string name="condensed_audio_title">Condensed audio</string>
+    <string name="condensed_audio_condense_action">Condense audio</string>
+    <string name="condensed_audio_started">Condensing audio in background…</string>
+    <string name="condensed_audio_no_subtitles">Load text subtitles first to condense audio</string>
+    <string name="condensed_audio_no_source">Unable to read audio source</string>
+    <string name="condensed_audio_empty">No condensed audio yet.\nOpen a video with subtitles, tap More → Condense audio.</string>
+    <string name="condensed_audio_playing">Playing: %1$s</string>
+    <string name="condensed_audio_track_count">%1$d saved</string>
+    <string name="pref_condenser_header">Audio condenser</string>
+    <string name="pref_condenser_padding">Subtitle padding</string>
+    <string name="pref_condenser_padding_summary">%1$d ms before and after each line</string>
+    <string name="pref_condenser_merge_gap">Merge gap</string>
+    <string name="pref_condenser_merge_gap_summary">Keep audio continuous across gaps up to %1$d ms</string>
+    <string name="pref_condenser_bitrate">Audio bitrate</string>
 </resources>

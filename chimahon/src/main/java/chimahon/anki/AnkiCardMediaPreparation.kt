@@ -15,8 +15,14 @@ internal data class PreparedDictionaryMedia(
     val payload: PreparedAnkiMediaPayload?,
 )
 
+sealed interface AnkiImageInput {
+    data class Bytes(val data: ByteArray) : AnkiImageInput
+    data class Web(val url: String, val fallbackUrl: String? = null) : AnkiImageInput
+}
+
 internal data class PreparedAnkiCardMedia(
     val screenshot: PreparedAnkiMediaPayload?,
+    val extraScreenshots: List<PreparedAnkiMediaPayload> = emptyList(),
     val cover: PreparedAnkiMediaPayload? = null,
     val wordAudio: PreparedAnkiMediaPayload?,
     val dictionaryMedia: List<PreparedDictionaryMedia>,
@@ -25,6 +31,7 @@ internal data class PreparedAnkiCardMedia(
 
 internal data class CommittedAnkiCardMedia(
     val screenshotFilename: String?,
+    val extraScreenshotFilenames: List<String> = emptyList(),
     val coverFilename: String? = null,
     val wordAudioFilename: String?,
     val dictionaryReplacementByPlaceholder: Map<String, String>,
@@ -61,6 +68,7 @@ internal suspend fun commitPreparedAnkiCardMedia(
     }
     return CommittedAnkiCardMedia(
         screenshotFilename = storeOptional(prepared.screenshot),
+        extraScreenshotFilenames = prepared.extraScreenshots.mapNotNull { storeOptional(it) },
         coverFilename = storeOptional(prepared.cover, storeCover),
         wordAudioFilename = storeOptional(prepared.wordAudio),
         dictionaryReplacementByPlaceholder = dictionaryReplacements,
