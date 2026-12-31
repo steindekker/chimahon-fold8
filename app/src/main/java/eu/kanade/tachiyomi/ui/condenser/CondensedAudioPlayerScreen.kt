@@ -110,7 +110,19 @@ class CondensedAudioPlayerScreen(
 
         DisposableEffect(Unit) {
             CondensedAudioPlaybackService.onUiObserverAttached()
+            var ctx = context
+            while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                ctx = ctx.baseContext
+            }
+            val activity = ctx as? android.app.Activity
+            val previousStream = activity?.volumeControlStream
+            if (activity != null) {
+                activity.volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+            }
             onDispose {
+                if (activity != null && previousStream != null) {
+                    activity.volumeControlStream = previousStream
+                }
                 CondensedAudioPlaybackService.onUiObserverDetached()
             }
         }

@@ -785,7 +785,8 @@ fun DictionaryEntryCompose(
         /* Mirrors DictionaryEntryWebView's setOnKeyListener: volume keys navigate when enabled. */
         val volumeKeyModifier = Modifier
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
+                if (requestFocusOnMount &&
+                    event.type == KeyEventType.KeyDown &&
                     (event.key == Key.VolumeUp || event.key == Key.VolumeDown) &&
                     dictionaryPreferences.volumeKeyNavigation().get()
                 ) {
@@ -796,7 +797,7 @@ fun DictionaryEntryCompose(
                 }
             }
             .focusRequester(listFocusRequester)
-            .focusable()
+            .focusable(enabled = requestFocusOnMount)
         val listInputModifier = volumeKeyModifier.then(pagingModifier)
         // renderer.js shows the buttons when `results.length > 1`; kanji lookups carry their
         // entries in `entryJsons`, where each kanji card is one WebView entry.
