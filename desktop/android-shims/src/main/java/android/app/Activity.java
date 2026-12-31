@@ -137,4 +137,10 @@ public class Activity extends Context {
     }
 
     public void requestPermissions(String[] permissions, int requestCode) { }
+
+    private int volumeControlStream = Integer.MIN_VALUE;
+
+    public int getVolumeControlStream() { return volumeControlStream; }
+
+    public void setVolumeControlStream(int streamType) { this.volumeControlStream = streamType; }
 }
