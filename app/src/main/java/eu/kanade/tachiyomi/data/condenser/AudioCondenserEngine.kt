@@ -140,17 +140,7 @@ internal object AudioCondenserEngine {
                 "-f", "ipod",
                 "-y", outFile.absolutePath,
             )
-            val estimatedTotalMs = (plan.estimatedCondensedSeconds * 1000.0).toLong().coerceAtLeast(1L)
-            val result = FfmpegRunner.ffmpeg(
-                arguments = args,
-                onProgressTimeMs = onProgress?.let { callback ->
-                    { timeMs ->
-                        val encodedMs = timeMs.toLong().coerceIn(0L, estimatedTotalMs)
-                        val fraction = (timeMs / estimatedTotalMs.toDouble()).toFloat().coerceIn(0f, 0.99f)
-                        callback(fraction, encodedMs, estimatedTotalMs)
-                    }
-                },
-            )
+            val result = FfmpegRunner.ffmpeg(args)
             if (result is FfmpegCommandResult.Success && outFile.isFile && outFile.length() > 0L) {
                 outFile.readBytes()
             } else {

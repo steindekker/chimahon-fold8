@@ -767,6 +767,22 @@ class MainActivity : BaseActivity() {
                 HomeScreen.Tab.More(toDownloads = false, toLibraryUpdateErrors = true)
             }
             // KMK <--
+            eu.kanade.tachiyomi.data.condenser.AudioCondenserService.ACTION_OPEN_CONDENSED_AUDIO -> {
+                val trackId = intent.getStringExtra(eu.kanade.tachiyomi.data.condenser.AudioCondenserService.EXTRA_TRACK_ID)
+                navigator.popUntilRoot()
+                if (!trackId.isNullOrBlank()) {
+                    eu.kanade.tachiyomi.data.condenser.CondensedAudioPlaybackService.playTrack(applicationContext, trackId)
+                    navigator.push(
+                        listOf(
+                            eu.kanade.tachiyomi.ui.condenser.CondensedAudioScreen(),
+                            eu.kanade.tachiyomi.ui.condenser.CondensedAudioPlayerScreen(trackId),
+                        ),
+                    )
+                } else {
+                    navigator.push(eu.kanade.tachiyomi.ui.condenser.CondensedAudioScreen())
+                }
+                null
+            }
             Intent.ACTION_SEARCH, Intent.ACTION_SEND, "com.google.android.gms.actions.SEARCH_ACTION" -> {
                 // If the intent match the "standard" Android search intent
                 // or the Google-specific search intent (triggered by saying or typing "search *query* on *Tachiyomi*" in Google Search/Google Assistant)

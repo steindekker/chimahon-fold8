@@ -234,6 +234,15 @@ class AudioCondenserService : Service() {
             Intent(this, AudioCondenserService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val openListIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_CONDENSED_AUDIO
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val pct = progress?.let { (it * 100f).toInt().coerceIn(0, 99) }
         val title = if (pct != null) "Condensing audio… $pct%" else "Condensing audio…"
         val contentText = if (episodeName.isNotBlank()) "$animeTitle • $episodeName" else animeTitle
@@ -241,6 +250,7 @@ class AudioCondenserService : Service() {
             .setSmallIcon(R.drawable.ic_chimahon)
             .setContentTitle(title)
             .setContentText(contentText)
+            .setContentIntent(openListIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(0, "Cancel", cancelIntent)
@@ -258,8 +268,10 @@ class AudioCondenserService : Service() {
     private fun postCompletionNotification(track: CondensedAudioTrack) {
         val openIntent = PendingIntent.getActivity(
             this,
-            1,
+            track.id.hashCode(),
             Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_CONDENSED_AUDIO
+                putExtra(EXTRA_TRACK_ID, track.id)
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -293,6 +305,8 @@ class AudioCondenserService : Service() {
     companion object {
         private const val ACTION_START = "eu.kanade.tachiyomi.condenser.START"
         private const val ACTION_CANCEL = "eu.kanade.tachiyomi.condenser.CANCEL"
+        const val ACTION_OPEN_CONDENSED_AUDIO = "eu.kanade.tachiyomi.condenser.OPEN_TRACK"
+        const val EXTRA_TRACK_ID = "eu.kanade.tachiyomi.condenser.TRACK_ID"
 
         private val pendingRequest = AtomicReference<CondenseJobRequest?>(null)
         private val _state = MutableStateFlow<CondenserJobState>(CondenserJobState.Idle)
