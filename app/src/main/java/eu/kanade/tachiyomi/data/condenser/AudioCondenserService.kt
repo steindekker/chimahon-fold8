@@ -55,6 +55,9 @@ sealed interface CondenserJobState {
         val animeTitle: String,
         val episodeName: String,
         val cueCount: Int,
+        val progress: Float? = null,
+        val encodedMs: Long = 0L,
+        val estimatedTotalMs: Long = 0L,
     ) : CondenserJobState
     data class Completed(val track: CondensedAudioTrack) : CondenserJobState
     data class Failed(val message: String) : CondenserJobState
@@ -105,10 +108,14 @@ class AudioCondenserService : Service() {
             return
         }
 
+        val estimatedTotalMs = (plan.estimatedCondensedSeconds * 1000.0).toLong().coerceAtLeast(0L)
         _state.value = CondenserJobState.Running(
             animeTitle = request.animeTitle,
             episodeName = request.episodeName,
             cueCount = plan.remappedCues.size,
+            progress = null,
+            encodedMs = 0L,
+            estimatedTotalMs = estimatedTotalMs,
         )
 
         val trackId = UUID.randomUUID().toString()
@@ -118,6 +125,9 @@ class AudioCondenserService : Service() {
         val cuesFileName = "$trackId.cues.json"
         val audioFile = File(store.rootDir, audioFileName)
 
+        var lastNotifyMs = 0L
+        var lastNotifiedPct = -1
+
         try {
             when (val result = AudioCondenserEngine.condense(
                 context = applicationContext,
@@ -125,6 +135,34 @@ class AudioCondenserService : Service() {
                 plan = plan,
                 outputFile = audioFile,
                 bitrateKbps = request.bitrateKbps,
+                onProgress = { progress, encodedMs, totalMs ->
+                    val pct = (progress * 100f).toInt().coerceIn(0, 99)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (pct != lastNotifiedPct || now - lastNotifyMs >= 400L) {
+                        lastNotifiedPct = pct
+                        lastNotifyMs = now
+                        _state.value = CondenserJobState.Running(
+                            animeTitle = request.animeTitle,
+                            episodeName = request.episodeName,
+                            cueCount = plan.remappedCues.size,
+                            progress = progress,
+                            encodedMs = encodedMs,
+                            estimatedTotalMs = totalMs,
+                        )
+                        runCatching {
+                            NotificationManagerCompat.from(this@AudioCondenserService).notify(
+                                Notifications.ID_AUDIO_CONDENSER_PROGRESS,
+                                buildProgressNotification(
+                                    animeTitle = request.animeTitle,
+                                    episodeName = request.episodeName,
+                                    progress = progress,
+                                    encodedMs = encodedMs,
+                                    estimatedTotalMs = totalMs,
+                                ),
+                            )
+                        }
+                    }
+                },
             )) {
                 is CondenseEngineResult.Success -> {
                     val coverFileName = request.coverBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
@@ -183,23 +221,38 @@ class AudioCondenserService : Service() {
         }
     }
 
-    private fun buildProgressNotification(animeTitle: String, episodeName: String): android.app.Notification {
+    private fun buildProgressNotification(
+        animeTitle: String,
+        episodeName: String,
+        progress: Float? = null,
+        encodedMs: Long = 0L,
+        estimatedTotalMs: Long = 0L,
+    ): android.app.Notification {
         val cancelIntent = PendingIntent.getService(
             this,
             0,
             Intent(this, AudioCondenserService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val contentTitle = if (episodeName.isNotBlank()) "$animeTitle • $episodeName" else animeTitle
-        return NotificationCompat.Builder(this, Notifications.CHANNEL_AUDIO_CONDENSER)
+        val pct = progress?.let { (it * 100f).toInt().coerceIn(0, 99) }
+        val title = if (pct != null) "Condensing audio… $pct%" else "Condensing audio…"
+        val contentText = if (episodeName.isNotBlank()) "$animeTitle • $episodeName" else animeTitle
+        val builder = NotificationCompat.Builder(this, Notifications.CHANNEL_AUDIO_CONDENSER)
             .setSmallIcon(R.drawable.ic_chimahon)
-            .setContentTitle("Condensing audio…")
-            .setContentText(contentTitle)
+            .setContentTitle(title)
+            .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(0, 0, true)
             .addAction(0, "Cancel", cancelIntent)
-            .build()
+        if (pct != null) {
+            builder.setProgress(100, pct, false)
+            if (estimatedTotalMs > 0L) {
+                builder.setSubText("${formatShortDuration(encodedMs)} / ${formatShortDuration(estimatedTotalMs)}")
+            }
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
     }
 
     private fun postCompletionNotification(track: CondensedAudioTrack) {

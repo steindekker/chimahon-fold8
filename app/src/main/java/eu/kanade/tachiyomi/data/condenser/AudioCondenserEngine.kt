@@ -28,6 +28,7 @@ internal object AudioCondenserEngine {
         plan: CondensePlan,
         outputFile: File,
         bitrateKbps: Int,
+        onProgress: ((progress: Float, encodedMs: Long, estimatedTotalMs: Long) -> Unit)? = null,
     ): CondenseEngineResult = withContext(Dispatchers.IO) {
         if (plan.segments.isEmpty()) {
             return@withContext CondenseEngineResult.Failure("No subtitle segments to condense")
@@ -73,7 +74,17 @@ internal object AudioCondenserEngine {
                 add("-y"); add(tempOutput.absolutePath)
             }.toTypedArray()
 
-            val result = FfmpegRunner.ffmpeg(args)
+            val estimatedTotalMs = (plan.estimatedCondensedSeconds * 1000.0).toLong().coerceAtLeast(1L)
+            val result = FfmpegRunner.ffmpeg(
+                arguments = args,
+                onProgressTimeMs = onProgress?.let { callback ->
+                    { timeMs ->
+                        val encodedMs = timeMs.toLong().coerceIn(0L, estimatedTotalMs)
+                        val fraction = (timeMs / estimatedTotalMs.toDouble()).toFloat().coerceIn(0f, 0.99f)
+                        callback(fraction, encodedMs, estimatedTotalMs)
+                    }
+                },
+            )
             if (result !is FfmpegCommandResult.Success || !tempOutput.isFile || tempOutput.length() <= 0L) {
                 val diag = (result as? FfmpegCommandResult.FfmpegFailed)?.nativeDiagnostics
                 logcat(LogPriority.ERROR) {
@@ -129,7 +140,17 @@ internal object AudioCondenserEngine {
                 "-f", "ipod",
                 "-y", outFile.absolutePath,
             )
-            val result = FfmpegRunner.ffmpeg(args)
+            val estimatedTotalMs = (plan.estimatedCondensedSeconds * 1000.0).toLong().coerceAtLeast(1L)
+            val result = FfmpegRunner.ffmpeg(
+                arguments = args,
+                onProgressTimeMs = onProgress?.let { callback ->
+                    { timeMs ->
+                        val encodedMs = timeMs.toLong().coerceIn(0L, estimatedTotalMs)
+                        val fraction = (timeMs / estimatedTotalMs.toDouble()).toFloat().coerceIn(0f, 0.99f)
+                        callback(fraction, encodedMs, estimatedTotalMs)
+                    }
+                },
+            )
             if (result is FfmpegCommandResult.Success && outFile.isFile && outFile.length() > 0L) {
                 outFile.readBytes()
             } else {

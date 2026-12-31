@@ -48,9 +48,23 @@ internal fun isHlsLikeInput(value: String): Boolean {
  * console; every session is stored so it can be cancelled and its output inspected.
  */
 internal object FfmpegRunner {
-    suspend fun ffmpeg(arguments: Array<String>, onNativeFinished: () -> Unit = {}): FfmpegCommandResult =
-        execute(
-            createSession = { FFmpegSession.create(arguments, {}, discardLogCallback, discardStatisticsCallback, LogRedirectionStrategy.NEVER_PRINT_LOGS) },
+    suspend fun ffmpeg(
+        arguments: Array<String>,
+        onProgressTimeMs: ((Double) -> Unit)? = null,
+        onNativeFinished: () -> Unit = {},
+    ): FfmpegCommandResult {
+        val statsCallback = if (onProgressTimeMs != null) {
+            StatisticsCallback { stats ->
+                val timeMs = stats?.time ?: return@StatisticsCallback
+                if (timeMs.isFinite() && timeMs > 0.0) {
+                    runCatching { onProgressTimeMs(timeMs) }
+                }
+            }
+        } else {
+            discardStatisticsCallback
+        }
+        return execute(
+            createSession = { FFmpegSession.create(arguments, {}, discardLogCallback, statsCallback, LogRedirectionStrategy.NEVER_PRINT_LOGS) },
             runSession = FFmpegKitConfig::ffmpegExecute,
             cancelSession = FFmpegSession::cancel,
             resultFor = { session ->
@@ -62,6 +76,7 @@ internal object FfmpegRunner {
             },
             onNativeFinished = onNativeFinished,
         )
+    }
 
     private fun ffmpegOutput(session: FFmpegSession): String = buildString {
         session.getOutput()?.takeIf { it.isNotBlank() }?.let { appendLine(it) }

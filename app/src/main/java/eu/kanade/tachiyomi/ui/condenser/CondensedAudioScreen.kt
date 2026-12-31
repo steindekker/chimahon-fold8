@@ -124,8 +124,9 @@ class CondensedAudioScreen : Screen() {
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val pct = job.progress?.let { (it * 100f).toInt().coerceIn(0, 99) }
                                         Text(
-                                            text = "Condensing audio…",
+                                            text = if (pct != null) "Condensing audio… $pct%" else "Condensing audio…",
                                             style = MaterialTheme.typography.titleSmall,
                                         )
                                         Text(
@@ -133,6 +134,12 @@ class CondensedAudioScreen : Screen() {
                                                 append(job.animeTitle)
                                                 if (job.episodeName.isNotBlank()) {
                                                     append(" • ").append(job.episodeName)
+                                                }
+                                                if (pct != null && job.estimatedTotalMs > 0L) {
+                                                    append(" • ")
+                                                        .append(formatShortDuration(job.encodedMs))
+                                                        .append(" / ")
+                                                        .append(formatShortDuration(job.estimatedTotalMs))
                                                 }
                                             },
                                             style = MaterialTheme.typography.bodySmall,
@@ -145,7 +152,15 @@ class CondensedAudioScreen : Screen() {
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                val progress = job.progress
+                                if (progress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
                             }
                         }
                     }
